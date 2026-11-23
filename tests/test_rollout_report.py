@@ -157,6 +157,67 @@ def read(capsys):
     return json.loads(capsys.readouterr().out)
 
 
+@pytest.mark.parametrize("pending", [0, 12])
+def test_claim_expiry_stall_is_shown_before_historical_outcomes(env, capsys, pending):
+    seed(env, "canary")
+    env.clients.queue.taskQueueCounts.return_value = {"pendingTasks": pending}
+    for minute in range(35, 54):
+        task(env, "canary", minute=minute)
+    expired = task(env, "canary", state="exception", minute=60)
+    env.tasks[expired][1]["status"]["runs"][0]["reasonResolved"] = "claim-expired"
+
+    assert invoke(env, "canary") == 1
+    result = read(capsys)
+    host = result["hosts"][0]
+    assert host["worker_progress"] == {
+        "worker_pool": "releng-hardware/talos-pool",
+        "last_task_start": "2026-11-03T11:00:00Z",
+        "last_successful_completion": "2026-11-03T10:54:00Z",
+        "activity_age_s": 3600,
+        "suspected_stall": {
+            "task_id": expired,
+            "run_id": 0,
+            "resolved": "2026-11-03T11:01:00Z",
+        },
+    }
+    assert host["jobs"][-1]["reason_resolved"] == "claim-expired"
+    assert result["summary"]["cohorts"][0]["outcomes"]["completed"] == 19
+
+    report.print_report(result, verbose=True, color=False, width=120)
+    output = capsys.readouterr().out
+    assert "claim-expired; no later claim observed" in output
+    assert f"{pending} pending" in output
+    assert "exception (claim-expired)" in output
+    assert output.index("WORKER PROGRESS") < output.index("COHORT HEALTH")
+
+
+@pytest.mark.parametrize("later_claim", [90, 125])
+def test_claim_expiry_stall_respects_later_claim_and_report_cutoff(env, capsys, later_claim):
+    seed(env, "worker")
+    expired = task(env, "worker", state="exception", minute=60)
+    env.tasks[expired][1]["status"]["runs"][0]["reasonResolved"] = "claim-expired"
+    task(env, "worker", state="running", minute=later_claim)
+
+    assert invoke(env, "worker") == 1
+    progress = read(capsys)["hosts"][0]["worker_progress"]
+    assert (progress["suspected_stall"] is None) == (later_claim == 90)
+    assert progress["last_successful_completion"] is None
+
+
+def test_no_new_tasks_without_claim_expiry_do_not_imply_stall(env, capsys):
+    seed(env, "worker")
+    task(env, "worker")
+    env.clients.queue.taskQueueCounts.return_value = {"pendingTasks": 0}
+
+    assert invoke(env, "worker") == 0
+    result = read(capsys)
+    assert result["hosts"][0]["worker_progress"]["suspected_stall"] is None
+    report.print_report(result, color=False)
+    output = capsys.readouterr().out
+    assert "no new work queued" in output
+    assert "WORKER PROGRESS" not in output
+
+
 def test_names_retained_for_successes_and_failures_and_cached_across_reports(env, capsys):
     seed(env, "master")
     success = task(env, "master", name="successful workload")

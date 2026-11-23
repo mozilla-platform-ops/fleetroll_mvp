@@ -313,6 +313,7 @@ def fetch_task_run(
         "outcome": "unknown",
         "started": None,
         "resolved": None,
+        "reason_resolved": None,
         "name": None,
         "name_error": None,
         "query_error": None,
@@ -341,6 +342,7 @@ def fetch_task_run(
         job.update(
             started=run.get("started"),
             resolved=run.get("resolved"),
+            reason_resolved=run.get("reasonResolved"),
             outcome=outcome if outcome in OUTCOMES else "unknown",
             identity_evidence={
                 "source": "queue.status",
@@ -665,6 +667,60 @@ def outcome_summary(jobs: list[dict[str, Any]]) -> dict[str, Any]:
         "success_rate": counts["completed"] / finished if finished else None,
         "failure_rate": counts["failed"] / finished if finished else None,
         "exception_rate": counts["exception"] / finished if finished else None,
+    }
+
+
+def summarize_worker_progress(host, *, since, until, role, worker_type, provisioner):
+    """Use Queue-verified runs for worker activity, independent of Puppet attribution."""
+    if not host["query_ok"]:
+        return None
+    host_role, host_provisioner, host_pool, _ = host["scope"]
+    if role and host_role != role:
+        return None
+    if worker_type and (host_provisioner, host_pool) != (provisioner, worker_type):
+        return None
+
+    latest_claim = last_completion = None
+    expired = None
+    omitted = host.get("out_of_scope_history", {}).get("jobs", [])
+    for in_scope, jobs in ((True, host["jobs"]), (False, omitted)):
+        for job in jobs:
+            if not job["identity_evidence"]:
+                continue
+            started = parse_timestamp(job["started"])
+            resolved = parse_timestamp(job["resolved"])
+            if started and started <= until and (latest_claim is None or started > latest_claim):
+                latest_claim = started
+            if not resolved or resolved > until:
+                continue
+            if job["outcome"] == "completed" and (
+                last_completion is None or resolved > last_completion
+            ):
+                last_completion = resolved
+            if (
+                in_scope
+                and job["outcome"] == "exception"
+                and job["reason_resolved"] == "claim-expired"
+                and since <= resolved
+                and started
+                and started <= resolved
+                and (expired is None or (started, resolved) > expired[:2])
+            ):
+                expired = (started, resolved, job["task_id"], job["run_id"])
+
+    last_activity = max(filter(None, (latest_claim, last_completion)), default=None)
+    return {
+        "worker_pool": f"{host_provisioner}/{host_pool}",
+        "last_task_start": iso(latest_claim) if latest_claim else None,
+        "last_successful_completion": iso(last_completion) if last_completion else None,
+        "activity_age_s": (until - last_activity).total_seconds() if last_activity else None,
+        "suspected_stall": {
+            "task_id": expired[2],
+            "run_id": expired[3],
+            "resolved": iso(expired[1]),
+        }
+        if expired is not None and expired[0] == latest_claim
+        else None,
     }
 
 
@@ -1564,6 +1620,32 @@ def print_compact_queue(report):
             print(f"  ⚠ {label}: {len(counts[key])} host(s)")
 
 
+def print_worker_activity(progress):
+    started = progress["last_task_start"] or "unobserved"
+    completed = progress["last_successful_completion"] or "unobserved"
+    age = progress["activity_age_s"]
+    age_text = "unknown" if age is None else str(dt.timedelta(seconds=int(age)))
+    print(f"    Last task start: {started} · Last successful completion: {completed}")
+    print(f"    Taskcluster activity age at report end: {age_text}")
+
+
+def print_suspected_stalls(report):
+    stalled = [
+        (host["host"], progress)
+        for host in report["hosts"]
+        if (progress := host.get("worker_progress")) and progress["suspected_stall"]
+    ]
+    if not stalled:
+        return
+    print(f"\nWORKER PROGRESS · {len(stalled)} suspected stall(s)")
+    print(
+        "  ⚠ claim-expired; no later claim observed in retrieved runs. Process health unverified."
+    )
+    for host, progress in stalled:
+        print(f"  {host} ({progress['worker_pool']})")
+        print_worker_activity(progress)
+
+
 def print_evidence_limits(report):
     summary = report["summary"]
     coverage = summary["coverage"]
@@ -1720,6 +1802,9 @@ def print_report_details(report, *, labels, verbose):
             f"{len(host['configuration_gaps'])} unknown configuration range(s); "
             f"observed {host['observation_ts']}"
         )
+        if progress := host.get("worker_progress"):
+            if not progress["suspected_stall"]:
+                print_worker_activity(progress)
         if verbose:
             for gap in host["configuration_gaps"]:
                 print(f"    Unknown configuration: {gap['start']} to {gap['end']}")
@@ -1731,7 +1816,11 @@ def print_report_details(report, *, labels, verbose):
                         "; Queue-verified identity + Puppet history "
                         f"({evidence['interval']['source']})"
                     )
-                print(f"    {job['outcome']}: {job['task_id']} run {job['run_id']}: {detail}")
+                reason = job.get("reason_resolved")
+                outcome = job["outcome"]
+                if outcome == "exception" and reason:
+                    outcome = f"{outcome} ({reason})"
+                print(f"    {outcome}: {job['task_id']} run {job['run_id']}: {detail}")
     print("  Rates use completed + failed + exception; running/pending/unknown are not passes.")
 
 
@@ -1790,7 +1879,7 @@ def write_report_text(value, *, stream, width, color, population_headings=(), li
                 elif "⚠" in line:
                     physical = click.style(physical, fg="yellow")
                 elif line.strip() in population_headings or line.lstrip().startswith(
-                    ("◈", "CURRENT QUEUE", "EVIDENCE LIMITS", "DETAILS")
+                    ("◈", "WORKER PROGRESS", "CURRENT QUEUE", "EVIDENCE LIMITS", "DETAILS")
                 ):
                     physical = click.style(physical, fg="cyan", bold=True)
                 elif line.lstrip().startswith(("COHORT HEALTH", "COMPARISON")):
@@ -1816,6 +1905,7 @@ def print_report(report, *, details=False, verbose=False, color=None, width=None
             f"  Report window: {display_time_range(report['window']['since'], report['window']['until'])}"
         )
         print(f"  {report['summary']['requested_hosts']} selected hosts")
+        print_indented(print_suspected_stalls, indent=2, report=report)
         print_indented(print_compact_queue, indent=2, report=report)
         scopes = {tuple(group["configuration"]["scope"]) for group in report["summary"]["cohorts"]}
         show_group = len({scope[3] for scope in scopes}) > 1
@@ -2130,6 +2220,15 @@ def build_report(args, *, clients=None, progress=None, include_task_names=True) 
         )
         for host in hosts
     ]
+    for host in hosts:
+        host["worker_progress"] = summarize_worker_progress(
+            host,
+            since=args.since,
+            until=args.until,
+            role=args.role,
+            worker_type=args.worker_type,
+            provisioner=args.provisioner,
+        )
     metadata = None
     if include_task_names:
         metadata = enrich_task_names(

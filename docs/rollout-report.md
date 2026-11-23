@@ -81,6 +81,16 @@ a higher master rate. Equal rates can coexist with failures in both cohorts.
 Rates describe samples, not causation, statistical significance, or approval to
 advance/remove an override.
 
+When a worker's latest observed claim resolved as `claim-expired` in the report
+window, the report flags a suspected stall above the cohort outcomes. It shows
+the last task start, last successful completion, and the age of the more recent
+of those two events at report end. A later claim by the same worker before the
+report cutoff clears the warning. Only retrieved, Queue-verified runs contribute
+to this evidence, even when Puppet attribution is unavailable. Worker process
+health remains unverified. Use the adjacent whole-pool queue depth as current
+context. For a historical report, queue depth is still measured when the report
+runs. A quiet worker without a claim-expiry signal receives no stall warning.
+
 Missing cohorts, inadequate samples, mixed revisions, unknown outcomes,
 unresolved queries, or insufficient host-query coverage can make a comparison
 unavailable. The report names blockers and suggests `--min-finished` for a small
@@ -231,6 +241,7 @@ Top-level fields are `schema_version`, `configuration_history`,
 | --- | --- |
 | Selection | Role or provisioner/pool selectors; null for explicit hosts. Per-host `out_of_scope_history` retains omitted `intervals`, `jobs`, and verified current `configuration`; ordinary fields serve the selected assessment. |
 | Host evidence | Jobs and exclusion reasons; intervals with raw/compact sources, maximum polling gaps, cutoffs; `configuration_evidence` with pinned provenance/reasons; `configuration_gaps` for unknown ranges. Gaps describe the full timeline, not known out-of-scope work. |
+| Worker progress | Host `worker_progress` is null when the worker query is unavailable or its identity is outside the selection. Otherwise it includes `worker_pool`, nullable last start, last success and activity age, and nullable `suspected_stall` with task ID, run ID and resolution time. Jobs retain Queue's exception reason as nullable `reason_resolved`. |
 | Task metadata | Job `name` and `name_error` are nullable strings, separate from `query_error`. `task_name_lookups` counts unique task IDs: `cached`, `reused` (names already present in rows), `fetched`, `failed`, and cache `warnings`. |
 | Task identity and attribution | Host `query_identity_evidence` records the configured/legacy query association and timestamp, or null when querying is unavailable. Job `identity_evidence` is null on failed/unresolved Queue checks; otherwise it records `source: queue.status`, task/run IDs, and all four native identity fields. `attribution_evidence` is null for exclusions or has method `host_configuration_history` / `queue_run_identity_and_puppet_history`. The combined method includes Queue evidence, `host_association`, `puppet_interval`, and the task-scoped supported `interval`. |
 | Coverage | Fetched, selected in-window, classified, excluded, unresolved tasks; requested/queried hosts and observation freshness. `out_of_scope` counts known omitted in-window work; `outside_window` counts retrieved work beyond time bounds. |
