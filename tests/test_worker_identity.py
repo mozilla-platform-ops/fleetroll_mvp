@@ -25,7 +25,7 @@ IDENTITY = {
 }
 
 
-def collect(commands, *, os_type="Linux", plist_paths=None):
+def collect(commands, *, os_type="Linux", plist_paths=None, linux_root="/"):
     if not RUBY:
         pytest.skip("Ruby is required to exercise the remote collector")
     result = subprocess.run(
@@ -36,9 +36,16 @@ def collect(commands, *, os_type="Linux", plist_paths=None):
             "-e",
             "request = JSON.parse(STDIN.read); puts JSON.generate("
             'FleetrollWorkerIdentity.collect(os: request["os"], commands: request["commands"], '
-            'plist_paths: request["plists"]))',
+            'plist_paths: request["plists"], linux_root: request["linux_root"]))',
         ],
-        input=json.dumps({"os": os_type, "commands": commands, "plists": plist_paths}),
+        input=json.dumps(
+            {
+                "os": os_type,
+                "commands": commands,
+                "plists": plist_paths,
+                "linux_root": str(linux_root),
+            }
+        ),
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -123,6 +130,53 @@ def test_active_worker_takes_precedence_over_wrapper_config(tmp_path, wrapper_st
     if wrapper_first:
         commands.reverse()
     assert collect(commands) == {"status": "ok", "identity": IDENTITY}
+
+
+@pytest.mark.parametrize(
+    "layout", ["direct", "direct_missing", "legacy", "leftover", "active", "wrapper"]
+)
+def test_stopped_linux_worker_uses_the_managed_launcher_configuration(tmp_path, layout):
+    launcher = tmp_path / "usr/local/bin/run-start-worker.sh"
+    launcher.parent.mkdir(parents=True)
+    direct = tmp_path / "home/cltbld/generic-worker.config"
+    direct.parent.mkdir(parents=True)
+    if layout != "direct_missing":
+        direct.write_text(json.dumps({**IDENTITY, "accessToken": "fake-sensitive-token"}))
+    legacy = tmp_path / "etc/start-worker.yml"
+    legacy.parent.mkdir()
+    legacy_identity = {**IDENTITY, "workerType": "legacy-pool"}
+    if layout in {"direct_missing", "legacy"}:
+        legacy.write_text(json.dumps(legacy_identity))
+    if layout in {"direct", "direct_missing", "active", "wrapper"}:
+        launcher.write_text(
+            "#!/usr/bin/env bash\n"
+            "/usr/local/bin/generic-worker run --config '/home/cltbld/generic-worker.config' "
+            "2>&1 | logger -t generic-worker\n"
+        )
+    else:
+        launcher.write_text(
+            '#!/usr/bin/env bash\n/usr/local/bin/start-worker "$@" 2>&1 | logger -t generic-worker\n'
+        )
+
+    commands = []
+    if layout in {"active", "wrapper"}:
+        override = tmp_path / "launch-argument.config"
+        override_identity = {**IDENTITY, "workerType": "custom-pool"}
+        override.write_text(json.dumps(override_identity))
+        if layout == "active":
+            commands = [f"/usr/local/bin/generic-worker run --config {override}"]
+        else:
+            commands = [f"bash /usr/local/bin/run-start-worker.sh --config {override}"]
+
+    expected = {
+        "direct": {"status": "ok", "identity": IDENTITY},
+        "direct_missing": {"status": "missing"},
+        "legacy": {"status": "ok", "identity": legacy_identity},
+        "leftover": {"status": "missing"},
+        "active": {"status": "ok", "identity": {**IDENTITY, "workerType": "custom-pool"}},
+        "wrapper": {"status": "ok", "identity": {**IDENTITY, "workerType": "custom-pool"}},
+    }
+    assert collect(commands, linux_root=tmp_path) == expected[layout]
 
 
 @pytest.mark.parametrize(

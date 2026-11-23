@@ -6,6 +6,8 @@ require 'open3'
 
 module FleetrollWorkerIdentity
   KEYS = %w[provisionerId workerType workerGroup workerId].freeze
+  LINUX_DIRECT_CONFIG = '/home/cltbld/generic-worker.config'.freeze
+  LINUX_DIRECT_COMMAND = "/usr/local/bin/generic-worker run --config '#{LINUX_DIRECT_CONFIG}' 2>&1 | logger -t generic-worker".freeze
 
   def self.worker_index(args)
     # Match the executable (or a shell's script), never arbitrary arguments:
@@ -49,7 +51,7 @@ module FleetrollWorkerIdentity
     identity
   end
 
-  def self.collect(os:, commands:, plist_paths: nil)
+  def self.collect(os:, commands:, plist_paths: nil, linux_root: '/')
     unsupported = false
     active_paths = []
     wrapper_paths = []
@@ -91,8 +93,16 @@ module FleetrollWorkerIdentity
         config_from_args(JSON.parse(output))
       end.uniq
     elsif paths.empty?
-      # The managed Linux desktop launcher passes this path to start-worker.
-      paths = ['/etc/start-worker.yml'].select { |path| File.file?(path) }
+      launcher = File.join(linux_root, '/usr/local/bin/run-start-worker.sh')
+      if os == 'Linux' && File.file?(launcher) &&
+         File.foreach(launcher).any? { |line| line.strip == LINUX_DIRECT_COMMAND }
+        # v115 uses the direct config even when the worker is stopped.
+        paths = [File.join(linux_root, LINUX_DIRECT_CONFIG)]
+      else
+        # Older managed launchers use start-worker with this runner config.
+        legacy_path = File.join(linux_root, '/etc/start-worker.yml')
+        paths = [legacy_path] if File.file?(legacy_path)
+      end
     end
 
     return { 'status' => 'missing' } if paths.empty?

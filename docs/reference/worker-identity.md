@@ -20,8 +20,11 @@ Configuration selection follows the managed launch paths in ronin_puppet:
   executable supplies a configuration. Stale wrapper paths cannot override active
   selections; missing, unreadable, invalid, or unresolved active configurations
   fail collection without wrapper fallback.
-- When no running configuration is found on Linux, use `/etc/start-worker.yml`,
-  which the managed desktop launcher passes to start-worker.
+- When no running configuration is found on Linux, inspect the managed
+  `/usr/local/bin/run-start-worker.sh` launcher. The v115 direct launcher uses
+  `/home/cltbld/generic-worker.config` even when the worker is stopped. Older
+  managed launchers use `/etc/start-worker.yml`. A leftover direct config alone
+  does not select the v115 launch path.
 - On macOS, when no running configuration is found, inspect `ProgramArguments`
   in the managed launch plists: `net.generic.worker` (LaunchAgents),
   `com.mozilla.genericworker` (LaunchDaemons), and `org.mozilla.worker-runner`
