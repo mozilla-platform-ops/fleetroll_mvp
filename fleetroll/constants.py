@@ -66,6 +66,7 @@ DEFAULT_TC_PROVISIONER = "releng-hardware"
 ROLE_TO_TASKCLUSTER = {
     "gecko_t_linux_talos": ("releng-hardware", "gecko-t-linux-talos-1804"),
     "gecko_t_linux_2404_talos": ("releng-hardware", "gecko-t-linux-talos-2404"),
+    "gecko_t_linux_2404_talos_wayland": ("releng-hardware", "gecko-t-linux-talos-2404-wayland"),
     "gecko_t_linux_netperf": ("releng-hardware", "gecko-t-linux-netperf-1804"),
     "gecko_t_linux_2404_netperf": ("releng-hardware", "gecko-t-linux-netperf-2404"),
     # macOS roles - AUTO_under_to_dash converts role name (e.g., gecko_t_osx_1400_r8 -> gecko-t-osx-1400-r8)

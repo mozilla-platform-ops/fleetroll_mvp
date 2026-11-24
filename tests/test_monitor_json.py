@@ -100,6 +100,23 @@ def test_no_override_uses_shared_role_mapping(evidence):
     assert output["taskcluster"]["configured_pool_match"] == "mismatch"
 
 
+def test_branch_only_override_uses_wayland_role_default(evidence):
+    record, _, cache = evidence
+    observed = record["observed"]
+    observed["role"] = "gecko_t_linux_2404_talos_wayland"
+    observed["tc_worker_identity"]["workerType"] = "gecko-t-linux-talos-2404-wayland"
+    (cache.overrides_dir / "test_override_sha"[:12]).write_text("PUPPET_BRANCH=testing\n")
+
+    output = build(evidence)
+
+    configured = output["configured_worker_type"]
+    assert configured["status"] == "resolved"
+    assert configured["provisioner"] == "releng-hardware"
+    assert configured["worker_type"] == "gecko-t-linux-talos-2404-wayland"
+    assert configured["source"] == "role_default"
+    assert output["observed_worker_identity"]["configured_pool_match"] == "match"
+
+
 @pytest.mark.parametrize(
     ("success", "expected"), [(True, "pending"), (False, "failed"), (None, "pending")]
 )
