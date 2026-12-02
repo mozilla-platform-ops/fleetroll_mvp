@@ -208,7 +208,7 @@ def _insert_host_observation(
 
     from .worker_history import record_observation as record_worker_observation
 
-    record_worker_observation(conn, record=record)
+    record_worker_observation(conn, record=record, overrides_dir=overrides_dir)
 
     # Find most recent ok=1 record
     last_ok_row = conn.execute(

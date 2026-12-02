@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .configuration_history import STATE_FIELDS
+from .configuration_history import STATE_FIELDS, database_path
+from .constants import OVERRIDES_DIR_NAME
 from .rollout_history import parse_timestamp
 
 if TYPE_CHECKING:
@@ -66,7 +67,98 @@ def _override(record: dict) -> tuple:
     return observed.get("override_present"), observed.get("override_sha256")
 
 
-def record_observation(conn: sqlite3.Connection, *, record: dict) -> None:
+def _boundary(state: dict) -> dict | None:
+    return max((state.get("override_write"), state.get("override_change")), key=_stamp)
+
+
+def _matches_target(record: dict, *, boundary: dict) -> bool:
+    present, sha = _override(record)
+    target_sha = boundary.get("override_sha256")
+    if not isinstance(present, bool) or present is not boundary.get("override_present"):
+        return False
+    if present and (not isinstance(sha, str) or not sha):
+        return False
+    if not present and sha is not None:
+        return False
+    return (
+        _stamp(record) > _stamp(boundary)
+        and _stamp(record) >= _stamp({"ts": boundary.get("evidence_ts")})
+        and (not target_sha or sha == target_sha)
+    )
+
+
+def _verification_snapshot(record: dict, *, identity: dict) -> dict:
+    present, sha = _override(record)
+    return {
+        "identity": identity,
+        "override_present": present,
+        "override_sha256": sha,
+        "role": record["observed"].get("role"),
+    }
+
+
+def _update_verification(
+    state: dict, *, record: dict, sha_cache: ShaInfoCache, allow_proof: bool = True
+) -> None:
+    from .commands.monitor.json_output import build_configured_worker_type
+
+    boundary = _boundary(state)
+    if not boundary or not record.get("ok") or _stamp(record) <= _stamp(boundary):
+        return
+    proof = state.get("verified_override")
+    if proof and proof["boundary"] != boundary:
+        state.pop("verified_override")
+        proof = None
+    if proof and _stamp(record) < _stamp(proof):
+        return
+    observed = record.get("observed") or {}
+    identity = collected_identity(record)
+    snapshot = _verification_snapshot(record, identity=identity) if identity else None
+    if proof and (
+        not allow_proof
+        or observed.get("tc_worker_identity_status") == "missing"
+        or (snapshot is not None and snapshot != proof["configuration"])
+    ):
+        state.pop("verified_override")
+    if not allow_proof or not identity or observed.get("puppet_success") is not True:
+        return
+    if not _matches_target(record, boundary=boundary):
+        return
+    context = build_configured_worker_type(
+        record["host"], record=record, sha_cache=sha_cache, now=_stamp(record)
+    )
+    if _confirms_destination(context, identity=identity):
+        state["verified_override"] = {
+            "ts": record["ts"],
+            "boundary": boundary,
+            "configuration": snapshot,
+        }
+
+
+def _confirms_destination(context: dict, *, identity: dict) -> bool:
+    return context["application_status"] == "applied" and _matches_destination(
+        context, identity=identity
+    )
+
+
+def _matches_destination(context: dict, *, identity: dict) -> bool:
+    return context["status"] == "resolved" and all(
+        context[key] == identity[key] for key in ("provisioner", "worker_type")
+    )
+
+
+def _verification_cache(
+    conn: sqlite3.Connection, *, overrides_dir: Path | None = None
+) -> ShaInfoCache:
+    from .commands.monitor.cache import ShaInfoCache
+
+    directory = database_path(conn).parent
+    return ShaInfoCache(overrides_dir or directory / OVERRIDES_DIR_NAME, directory / "vault_yamls")
+
+
+def record_observation(
+    conn: sqlite3.Connection, *, record: dict, overrides_dir: Path | None = None
+) -> None:
     """Update before raw pruning, in the observation's existing transaction."""
     host = record["host"]
     if parse_timestamp(record.get("ts")) is None:
@@ -117,6 +209,26 @@ def record_observation(conn: sqlite3.Connection, *, record: dict) -> None:
         state["latest_success"] = compact
         if compact["observed"].get("tc_worker_identity_status") == "missing":
             state["missing_configuration"] = {"ts": compact["ts"]}
+        if _boundary(state):
+            cache = _verification_cache(conn, overrides_dir=overrides_dir)
+            conflict = state.get("observation_conflict")
+            if (
+                previous
+                and _stamp(previous) < _stamp(compact)
+                and not state.get("verified_override")
+            ):
+                _update_verification(
+                    state,
+                    record=previous,
+                    sha_cache=cache,
+                    allow_proof=_stamp(previous) != _stamp(conflict),
+                )
+            _update_verification(
+                state,
+                record=compact,
+                sha_cache=cache,
+                allow_proof=_stamp(compact) != _stamp(conflict),
+            )
     if collected_identity(compact) and _stamp(compact) >= _stamp(state.get("baseline")):
         state["baseline"] = compact
     if state and json.dumps(state, sort_keys=True) != before:
@@ -172,6 +284,68 @@ def record_write(conn: sqlite3.Connection, *, record: dict) -> None:
                 _save(conn, host=target, state=state)
 
 
+def _retained_observations(conn: sqlite3.Connection) -> list[dict]:
+    events = [json.loads(row[0]) for row in conn.execute("SELECT data FROM host_observations")]
+    # Use real audit endpoints only. Invalidated spans cannot supply verification.
+    for data, first_ts, last_ts in conn.execute(
+        "SELECT s.data,p.first_ts,p.last_ts FROM configuration_states s "
+        "JOIN configuration_spans p ON p.state_id=s.id WHERE p.invalidated=0"
+    ):
+        events.extend(
+            {**json.loads(data), "ts": datetime.fromtimestamp(stamp, UTC).isoformat()}
+            for stamp in {first_ts, last_ts}
+        )
+    return events
+
+
+def _backfill_verification(
+    conn: sqlite3.Connection, *, events: list[dict], overrides_dir: Path
+) -> None:
+    cache = _verification_cache(conn, overrides_dir=overrides_dir)
+    candidates: dict[str, dict[datetime, list[dict]]] = {}
+    for event in events:
+        host = event.get("host")
+        stamp = parse_timestamp(event.get("ts"))
+        if isinstance(host, str) and stamp is not None and event.get("ok"):
+            candidates.setdefault(host, {}).setdefault(stamp, []).append(event)
+    for host, data in conn.execute("SELECT host,data FROM worker_identity_history").fetchall():
+        state = json.loads(data)
+        if not _boundary(state):
+            continue
+        latest = state.get("latest_success")
+        if not latest:
+            continue
+        previous_proof = state.get("verified_override")
+        by_stamp = candidates.get(host, {})
+        by_stamp.setdefault(_stamp(latest), []).append(latest)
+        for stamp, records in sorted(by_stamp.items()):
+            if stamp > _stamp(latest):
+                break
+            # Compact and raw records may carry different unrelated metadata.
+            fields = (
+                "role",
+                "override_present",
+                "override_sha256",
+                "puppet_success",
+                "puppet_override_sha_applied",
+                "tc_worker_identity_status",
+            )
+            observed = records[0].get("observed") or {}
+            conflict = stamp == _stamp(state.get("observation_conflict")) or any(
+                collected_identity(record) != collected_identity(records[0])
+                or any(
+                    (record.get("observed") or {}).get(key, ...) != observed.get(key, ...)
+                    for key in fields
+                )
+                for record in records[1:]
+            )
+            _update_verification(
+                state, record=records[0], sha_cache=cache, allow_proof=not conflict
+            )
+        if state.get("verified_override") != previous_proof:
+            _save(conn, host=host, state=state)
+
+
 def initialize(conn: sqlite3.Connection, *, audit_log: Path) -> None:
     """Bootstrap once from recoverable evidence; replay writes idempotently thereafter."""
     from .audit import iter_audit_records
@@ -185,36 +359,35 @@ def initialize(conn: sqlite3.Connection, *, audit_log: Path) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS worker_identity_history (host TEXT PRIMARY KEY, data TEXT NOT NULL)"
     )
+    conn.execute("CREATE TABLE IF NOT EXISTS worker_identity_history_meta (key TEXT PRIMARY KEY)")
     # Acquire a writer lock before reading/updating summaries.
-    conn.execute("UPDATE worker_identity_history SET data=data WHERE 0")
+    migrate_verification = conn.execute(
+        "INSERT OR IGNORE INTO worker_identity_history_meta VALUES ('override_verification_v1')"
+    ).rowcount
     events = [
         event
         for event in iter_audit_records(audit_log)
         if isinstance(event, dict)
         and (
             event.get("action") in OVERRIDE_ACTIONS
-            or (created and event.get("action") == "host.audit")
+            or ((created or migrate_verification) and event.get("action") == "host.audit")
         )
     ]
-    if created:
-        events.extend(
-            json.loads(row[0]) for row in conn.execute("SELECT data FROM host_observations")
-        )
-        # Compact endpoints can recover identities whose full audit has been pruned.
-        for data, first_ts, last_ts in conn.execute(
-            "SELECT s.data,p.first_ts,p.last_ts FROM configuration_states s "
-            "JOIN configuration_spans p ON p.state_id=s.id"
-        ):
-            events.extend(
-                {**json.loads(data), "ts": datetime.fromtimestamp(stamp, UTC).isoformat()}
-                for stamp in {first_ts, last_ts}
-            )
+    if created or migrate_verification:
+        events.extend(_retained_observations(conn))
+    overrides_dir = audit_log.parent / OVERRIDES_DIR_NAME
     events.sort(key=_stamp)
     for event in events:
         if event.get("action") in OVERRIDE_ACTIONS:
             record_write(conn, record=event)
-        elif isinstance(event.get("host"), str):
-            record_observation(conn, record=event)
+        elif created and isinstance(event.get("host"), str):
+            record_observation(conn, record=event, overrides_dir=overrides_dir)
+    if migrate_verification and not created:
+        _backfill_verification(
+            conn,
+            events=[event for event in events if event.get("action") not in OVERRIDE_ACTIONS],
+            overrides_dir=overrides_dir,
+        )
 
 
 def render_history(state: dict | None, *, sha_cache: ShaInfoCache, now: datetime) -> dict[str, Any]:
@@ -224,6 +397,10 @@ def render_history(state: dict | None, *, sha_cache: ShaInfoCache, now: datetime
     state = state or {}
     baseline = state.get("baseline")
     identity = collected_identity(baseline or {})
+    latest = state.get("latest_success") or baseline
+    failure_ts = None
+    if latest and latest["observed"].get("puppet_success") is False:
+        failure_ts = latest["ts"]
     result: dict[str, Any] = {
         **(identity or dict.fromkeys(IDENTITY_FIELDS)),
         "status": "present" if identity else "missing",
@@ -232,10 +409,12 @@ def render_history(state: dict | None, *, sha_cache: ShaInfoCache, now: datetime
         "collection_status": "ok" if identity else "not_collected",
         "source": "host_configuration" if identity else "unknown",
         "provenance": None,
+        "override_verified_ts": None,
+        "latest_puppet_failure_ts": failure_ts,
         "contradiction_status": "unknown",
         "reasons": [],
     }
-    if not baseline or not identity:
+    if not baseline or not identity or not latest:
         return result
     context = build_configured_worker_type(
         baseline["host"], record=baseline, sha_cache=sha_cache, now=now
@@ -254,7 +433,6 @@ def render_history(state: dict | None, *, sha_cache: ShaInfoCache, now: datetime
     def reason(code: str, *, status: str, ts: str) -> None:
         reasons.append({"code": code, "status": status, "evidence_ts": ts})
 
-    latest = state.get("latest_success") or baseline
     if not collected_identity(latest):
         missing = latest["observed"].get("tc_worker_identity_status") == "missing"
         reason(
@@ -282,30 +460,33 @@ def render_history(state: dict | None, *, sha_cache: ShaInfoCache, now: datetime
     if (
         current_identity
         and current["status"] == "resolved"
-        and any(current[key] != current_identity[key] for key in ("provisioner", "worker_type"))
+        and not _matches_destination(current, identity=current_identity)
     ):
         reason("configured_destination_mismatch", status="contradicted", ts=latest["ts"])
-    if current["application_status"] != "applied":
-        reason("override_application_unconfirmed", status="uncertain", ts=latest["ts"])
-    boundary = max((state.get("override_write"), state.get("override_change")), key=_stamp)
-    destination_match = context["status"] == "resolved" and all(
-        context[key] == identity[key] for key in ("provisioner", "worker_type")
+    boundary = _boundary(state)
+    proof = state.get("verified_override")
+    if proof and proof["boundary"] == boundary:
+        result["override_verified_ts"] = proof["ts"]
+    retained_verification = (
+        proof
+        and proof["boundary"] == boundary
+        and failure_ts
+        and current_identity
+        and current_identity == identity
+        and _matches_destination(current, identity=current_identity)
+        and _stamp(latest) > _stamp(proof)
+        and _stamp(proof) > max(_stamp(missing_configuration), _stamp(conflict))
+        and _verification_snapshot(latest, identity=current_identity) == proof["configuration"]
+        and "puppet_override_sha_applied" in latest["observed"]
+        and latest["observed"]["puppet_override_sha_applied"]
+        == proof["configuration"]["override_sha256"]
     )
-    clears = (
-        _stamp(baseline) > _stamp(boundary)
-        and context["application_status"] == "applied"
-        and destination_match
-        and (
-            not boundary
-            or (
-                isinstance(boundary.get("override_present"), bool)
-                and baseline["observed"].get("override_present") == boundary["override_present"]
-                and (
-                    not boundary.get("override_sha256")
-                    or context["override_sha256"] == boundary["override_sha256"]
-                )
-            )
-        )
+    if current["application_status"] != "applied" and not retained_verification:
+        reason("override_application_unconfirmed", status="uncertain", ts=latest["ts"])
+    clears = retained_verification or (
+        boundary
+        and _matches_target(baseline, boundary=boundary)
+        and _confirms_destination(context, identity=identity)
     )
     if boundary and not clears:
         reason(

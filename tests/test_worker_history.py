@@ -172,6 +172,107 @@ def test_remote_override_change_without_recorded_write_is_detected(db_conn, cach
     assert render(db_conn, cache)["contradiction_status"] == "none_known"
 
 
+@pytest.mark.parametrize("action", ["host.unset_override", "host.set_override"])
+def test_later_puppet_failure_preserves_verified_override(db_conn, cache, action):
+    present = action == "host.set_override"
+    destination = POOL if present else BASE
+    insert_host_observation(db_conn, audit(pool=BASE if present else POOL, override=not present))
+    write(db_conn, action=action)
+    insert_host_observation(
+        db_conn, audit(2, pool=destination, override=present), overrides_dir=cache.overrides_dir
+    )
+    for offset in range(3, 8):
+        insert_host_observation(
+            db_conn,
+            audit(offset, pool=destination, override=present, success=False),
+            retention_limit=1,
+        )
+    insert_host_observation(db_conn, {"host": HOST, "ts": stamp(8), "ok": False})
+    result = render(db_conn, cache)
+    assert result["observation_ts"] == stamp(7)
+    assert result["override_verified_ts"] == stamp(2)
+    assert result["latest_puppet_failure_ts"] == stamp(7)
+    assert result["provenance"]["configured_worker_type"]["application_status"] == "failed"
+    assert result["contradiction_status"] == "none_known"
+    assert result["reasons"] == []
+
+    # Even a subsequent write to the same target needs its own verification.
+    write(db_conn, 9, action=action)
+    insert_host_observation(db_conn, audit(10, pool=destination, override=present, success=False))
+    assert render(db_conn, cache)["contradiction_status"] == "contradicted"
+    insert_host_observation(
+        db_conn, audit(11, pool=destination, override=present), overrides_dir=cache.overrides_dir
+    )
+    result = render(db_conn, cache)
+    assert result["override_verified_ts"] == stamp(11)
+    assert result["latest_puppet_failure_ts"] is None
+    assert result["contradiction_status"] == "none_known"
+
+
+@pytest.mark.parametrize(
+    "change", ["identity", "override", "missing", "unknown_presence", "applied_sha", "conflict"]
+)
+def test_later_failure_still_needs_matching_configuration(db_conn, cache, change):
+    insert_host_observation(db_conn, audit(pool=POOL, override=True))
+    write(db_conn, action="host.unset_override")
+    insert_host_observation(db_conn, audit(2))
+    failed = audit(3, success=False)
+    observed = failed["observed"]
+    if change == "identity":
+        observed["tc_worker_identity"]["workerGroup"] = "changed-group"
+    elif change == "override":
+        failed = audit(3, pool=POOL, override=True, success=False)
+    elif change == "missing":
+        observed["tc_worker_identity_status"] = "missing"
+    elif change == "unknown_presence":
+        del observed["override_present"]
+    elif change == "applied_sha":
+        observed["puppet_override_sha_applied"] = "different_override_sha"
+    else:
+        failed["ts"] = stamp(2)
+    insert_host_observation(db_conn, failed)
+    result = render(db_conn, cache)
+    assert result["latest_puppet_failure_ts"] == failed["ts"]
+    assert result["contradiction_status"] == "contradicted"
+
+
+@pytest.mark.parametrize("source", ["raw", "compact", "audit", "unavailable"])
+def test_upgrade_recovers_only_retained_override_verification(
+    db_conn, cache, tmp_path, monkeypatch, source
+):
+    monkeypatch.setattr(
+        "fleetroll.configuration_history.utc_now", lambda: START + timedelta(days=1)
+    )
+    insert_host_observation(db_conn, audit(pool=POOL, override=True))
+    write(db_conn, action="host.unset_override")
+    insert_host_observation(db_conn, audit(2))
+    insert_host_observation(
+        db_conn, audit(3, success=False), retention_limit=2 if source == "raw" else 1
+    )
+    audit_log = tmp_path / "audit.jsonl"
+    if source == "audit":
+        append_jsonl(audit_log, {**audit(2), "action": "host.audit"})
+    if source != "compact":
+        cleanup(db_conn, now=START + timedelta(days=100))
+    # Simulate a pre-upgrade database that stores the boundary and latest audit only.
+    state = load_history(db_conn, hosts=[HOST])[HOST]
+    state.pop("verified_override")
+    db_conn.execute(
+        "UPDATE worker_identity_history SET data=? WHERE host=?", (json.dumps(state), HOST)
+    )
+    db_conn.execute("DROP TABLE worker_identity_history_meta")
+    initialize(db_conn, audit_log=audit_log)
+    result = render(db_conn, cache)
+    assert result["observation_ts"] == stamp(3)
+    assert result["latest_puppet_failure_ts"] == stamp(3)
+    assert result["override_verified_ts"] == (None if source == "unavailable" else stamp(2))
+    assert result["contradiction_status"] == (
+        "contradicted" if source == "unavailable" else "none_known"
+    )
+    initialize(db_conn, audit_log=audit_log)
+    assert render(db_conn, cache) == result
+
+
 def test_short_write_before_baseline_and_live_audit_logging(db_conn, cache, monkeypatch, tmp_path):
     db_path = db_conn.execute("PRAGMA database_list").fetchone()[2]
     monkeypatch.setattr("fleetroll.db.get_db_path", lambda: Path(db_path))
@@ -340,7 +441,12 @@ def test_conflicting_same_timestamp_audits_fail_closed(db_conn, cache):
     assert render(db_conn, cache)["contradiction_status"] == "none_known"
 
 
-def test_migration_recovers_compact_endpoint_after_raw_pruning(db_conn, cache, tmp_path):
+def test_migration_recovers_compact_endpoint_after_raw_pruning(
+    db_conn, cache, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "fleetroll.configuration_history.utc_now", lambda: START + timedelta(days=1)
+    )
     insert_host_observation(db_conn, audit())
     for offset in range(1, 12):
         insert_host_observation(db_conn, audit(offset, status="invalid"), retention_limit=1)

@@ -8,7 +8,8 @@ inactivity thresholds, baseline age limits, and recovery policy.
 
 SQLite `worker_identity_history` stores one bounded summary per hostname:
 the latest complete successful identity audit, latest successful audit,
-latest override write and observed override-change boundary, and outstanding
+latest override write and observed override-change boundary, verification of
+that boundary, and outstanding
 missing-configuration or conflicting-observation markers. Audit fields are
 whitelisted; credentials and configuration contents are excluded. Updates share
 the host-observation transaction and happen before raw pruning.
@@ -55,6 +56,21 @@ no change. Boundaries remain retained after clearance for idempotent replay.
 Same-timestamp conflicting successful observations add uncertainty until a later
 complete collection.
 
+Verification is tied to the latest boundary and records the verifying audit's
+timestamp, role, override presence and SHA, and complete worker identity.
+A subsequent Puppet failure can leave historical identity usable if the latest
+audit still resolves the same destination and reports the same role, four
+identity fields, deployed override state, and applied override SHA. The latest
+audit and pinned lookup provenance still report its failed Puppet application.
+A newer override boundary requires its own verification. Changed identity,
+explicitly missing configuration, or conflicting audits invalidate retained
+verification. Unavailable identity or override metadata still blocks historical
+recovery while the evidence is unavailable.
+
+On upgrade Fleetroll attempts to recover verification from retained host audits,
+non-invalidated configuration history endpoints, and the audit log. An older
+change remains unverified when the available sources cannot establish convergence.
+
 ## JSON contract
 
 `historical_worker_identity` contains:
@@ -68,6 +84,8 @@ complete collection.
 | `collection_status` | `ok` for a baseline, otherwise `not_collected` |
 | `source` | `host_configuration`, otherwise `unknown` |
 | `provenance` | Source identity, timestamp, and override/application context; otherwise null |
+| `override_verified_ts` | Audit timestamp for retained verification of the latest override boundary, otherwise null |
+| `latest_puppet_failure_ts` | Timestamp if the latest successful host audit reported a Puppet failure, otherwise null |
 | `contradiction_status` | `none_known`, `uncertain`, `contradicted`; `unknown` when baseline missing |
 | `reasons` | Array of `{code, status, evidence_ts}` |
 
@@ -87,7 +105,7 @@ Fixed reason codes:
 | `worker_configuration_missing` | `contradicted` | Explicit configuration absence after baseline, retained across later collection errors |
 | `configured_destination_unresolved` | `uncertain` | Intended provisioner/pool unresolved, including unavailable metadata |
 | `configured_destination_mismatch` | `contradicted` | Complete identity names a different provisioner/pool than intended |
-| `override_application_unconfirmed` | `uncertain` | Application pending, failed, or unknown |
+| `override_application_unconfirmed` | `uncertain` | Application pending, unknown, or failed without matching retained verification |
 | `override_change_unverified` | `contradicted` | Override boundary lacks later complete, applied, destination-matching evidence |
 | `observation_conflict` | `uncertain` | Conflicting successful source states share a timestamp |
 

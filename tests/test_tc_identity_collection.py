@@ -513,6 +513,73 @@ def test_historical_success_does_not_clear_override_block(tc_env, db_conn):
     assert load_history(db_conn, hosts=["host"]) == before
 
 
+def test_historical_lookup_matches_after_verified_removal_and_puppet_failure(
+    tc_env, db_conn, tmp_path
+):
+    from datetime import UTC, datetime
+
+    from fleetroll.commands.monitor.cache import ShaInfoCache
+    from fleetroll.commands.monitor.json_output import build_monitor_json_record
+    from fleetroll.worker_history import load_history, record_write
+
+    host = "host.example.com"
+    identity = {**IDENTITY, "workerType": "gecko-t-linux-talos-2404"}
+    record_write(db_conn, record={"host": host, "action": "host.unset_override", "ts": OLD_TS})
+    observation = {
+        "role": "gecko_t_linux_2404_talos",
+        "override_present": False,
+        "puppet_override_sha_applied": None,
+        "tc_worker_identity_status": "ok",
+        "tc_worker_identity": identity,
+    }
+    for day, puppet_success in [(1, True), (2, False)]:
+        insert_host_observation(
+            db_conn,
+            {
+                "host": host,
+                "ts": f"2026-11-0{day}T00:00:00Z",
+                "ok": True,
+                "observed": {**observation, "puppet_success": puppet_success},
+            },
+        )
+    failed_audit = {"host": host, "ts": "2026-11-03T00:00:00Z", "ok": False}
+    insert_host_observation(db_conn, failed_audit)
+    db_conn.commit()
+    tc_env.return_value = WorkerFetchResult(
+        workers=[worker(identity, lastDateActive=OLD_TS)], status_errors=0
+    )
+
+    result = CliRunner().invoke(cli, ["gather", "tc", "--use-historical-identity", host, "-v"])
+    assert result.exit_code == 0, result.output
+    assert tc_env.call_args.kwargs["worker_type"] == identity["workerType"]
+    assert tc_env.call_args.kwargs["worker_identities"] == {
+        (identity["workerGroup"], identity["workerId"])
+    }
+    output = build_monitor_json_record(
+        host,
+        record=failed_audit,
+        tc_record=get_latest_tc_workers(db_conn, [host])[host],
+        lookup_attempt=get_latest_tc_lookup_attempts(db_conn, [host])[host],
+        sha_cache=ShaInfoCache(tmp_path / "overrides", tmp_path / "vault"),
+        historical_state=load_history(db_conn, hosts=[host])[host],
+        now=datetime(2026, 11, 4, 0, 1, tzinfo=UTC),
+    )
+    baseline = output["historical_worker_identity"]
+    assert baseline["contradiction_status"] == "none_known"
+    assert baseline["reasons"] == []
+    assert baseline["override_verified_ts"] == "2026-11-01T00:00:00Z"
+    assert baseline["latest_puppet_failure_ts"] == "2026-11-02T00:00:00Z"
+    tc = output["taskcluster"]
+    assert tc["latest_lookup_status"] == "success"
+    assert tc["latest_lookup"]["freshness"] == "fresh"
+    assert tc["latest_lookup"]["successful_observation_ts"] == tc["observation_ts"]
+    assert tc["last_date_active"] == OLD_TS
+    for lookup in (tc, tc["latest_lookup"]):
+        assert lookup["historical_identity_match"] == "match"
+        assert lookup["historical_baseline_match"] == "match"
+        assert lookup["historical_baseline"] == baseline["provenance"]
+
+
 def test_historical_uncertain_is_not_counted_as_pool_mismatch(tc_env, db_conn):
     seed(db_conn, "host")
     tc_env.return_value = WorkerFetchResult(workers=[worker()], status_errors=0)
