@@ -521,6 +521,28 @@ PUPPET_MAIL="test@mozilla.com"
             validate_override_semantics(bad_override.read_bytes())
 
     @pytest.mark.allow_validation
+    @pytest.mark.parametrize(
+        "assignment",
+        [
+            "topic..next",
+            "'feature/.hidden'",
+            '"feature/topic.lock"',
+            "feature//topic",
+            "feature/topic.",
+            "-topic",
+            "HEAD",
+            '"$(echo topic)"',
+            '"topic"; echo unsafe',
+            'topic"$SUFFIX"',
+        ],
+    )
+    def test_puppet_branch_rejects_invalid_refs_and_shell_expressions(self, assignment):
+        from fleetroll.commands.set import validate_override_semantics
+
+        with pytest.raises(UserError, match="PUPPET_BRANCH"):
+            validate_override_semantics(f"PUPPET_BRANCH={assignment}\n".encode())
+
+    @pytest.mark.allow_validation
     def test_puppet_branch_valid_with_slashes_dashes(self, tmp_dir: Path):
         """PUPPET_BRANCH with slashes and dashes is valid."""
         from fleetroll.commands.set import validate_override_semantics

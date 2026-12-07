@@ -199,7 +199,7 @@ def validate_override_semantics(data: bytes) -> None:
 
     Checks:
     - PUPPET_REPO: must be a valid URL ending with .git
-    - PUPPET_BRANCH: valid git branch name (alphanumeric, dashes, underscores, slashes)
+    - PUPPET_BRANCH: valid Git branch name written as a shell-safe literal
     - PUPPET_MAIL: valid email format
     - WORKER_TYPE_OVERRIDE: if uncommented, alphanumeric with dashes only
     """
@@ -229,14 +229,35 @@ def validate_override_semantics(data: bytes) -> None:
             )
 
     # Validate PUPPET_BRANCH
-    if "PUPPET_BRANCH" in variables:
-        branch = variables["PUPPET_BRANCH"]
-        # Valid branch names: alphanumeric, dashes, underscores, slashes
-        if not re.match(r"^[a-zA-Z0-9/_-]+$", branch):
+    for assignment in re.finditer(
+        r"^[ \t]*(?:export[ \t]+)?PUPPET_BRANCH=([^\n]*)", content_text, re.MULTILINE
+    ):
+        literal = re.fullmatch(
+            r"""(?P<quote>["']?)(?P<branch>[a-zA-Z0-9/_.-]+)(?P=quote)(?:[ \t]+\#.*)?[ \t]*""",
+            assignment[1],
+        )
+        if literal is None:
             raise UserError(
-                f"PUPPET_BRANCH contains invalid characters. "
-                f"Only alphanumeric, dashes, underscores, and slashes allowed. Got: '{branch}'"
+                "PUPPET_BRANCH contains invalid characters. "
+                "Use a literal branch name with letters, digits, periods, dashes, "
+                "underscores, and slashes."
             )
+        branch = literal["branch"]
+        if branch.startswith("-") or branch == "HEAD":
+            raise UserError(f"PUPPET_BRANCH is not a valid Git branch name: {branch!r}")
+        git_path = shutil.which("git")
+        if git_path is None:
+            raise UserError("Git not found; cannot validate PUPPET_BRANCH.")
+        try:
+            result = subprocess.run(
+                [git_path, "check-ref-format", f"refs/heads/{branch}"],
+                capture_output=True,
+                check=False,
+            )
+        except OSError as exc:
+            raise UserError(f"Cannot validate PUPPET_BRANCH with Git: {exc}") from exc
+        if result.returncode:
+            raise UserError(f"PUPPET_BRANCH is not a valid Git branch name: {branch!r}")
 
     # Validate PUPPET_MAIL
     if "PUPPET_MAIL" in variables:

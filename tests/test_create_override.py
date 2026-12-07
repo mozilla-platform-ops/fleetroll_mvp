@@ -124,6 +124,29 @@ def test_pr_checks_branch_in_fork(override_tool, pr):
     assert 'PUPPET_BRANCH="feature/fix"' in (overrides / "pr-42-test-pr.override").read_text()
 
 
+@pytest.mark.allow_validation
+def test_dotted_pr_branch_can_be_previewed(override_tool, monkeypatch, mocker, tmp_path):
+    _, overrides, _ = override_tool
+    branch = "relops-2701-windows-mercurial-7.2.6"
+    pr = json.loads(os.environ["PR_REPLY"])
+    pr.update(number=1550, headRefName=branch)
+    monkeypatch.setenv("PR_REPLY", json.dumps(pr))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ssh = mocker.patch("fleetroll.commands.set.run_ssh")
+    runner = CliRunner()
+
+    created = runner.invoke(cli, ["override", "create", "1550", "--output-dir", str(overrides)])
+    assert created.exit_code == 0, created.output
+    override = overrides / "pr-1550-test-pr.override"
+    preview = runner.invoke(
+        cli, ["override", "set", "--from-file", str(override), "test.example.com"]
+    )
+
+    assert preview.exit_code == 0, preview.output
+    assert branch in preview.output
+    ssh.assert_not_called()
+
+
 def test_existing_file_is_preserved_without_lookup(override_tool):
     script, overrides, log = override_tool
     existing = overrides / "my-branch.override"
