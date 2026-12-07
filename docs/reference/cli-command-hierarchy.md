@@ -37,7 +37,8 @@ Former flat names remain hidden compatibility aliases, without deprecation
 warnings or a removal schedule. They use the same implementation and accept
 existing flags, positional arguments, and option placement.
 Resource group help lists canonical actions; top-level help lists
-groups and `web`. A group invoked without arguments displays its help.
+groups and the standalone `robots` and `web` commands. A resource group invoked
+without arguments displays its help. `robots` opens the workflow index.
 
 `gather` needs special compatibility routing because it is already a command.
 Use `gather all HOST_OR_FILE` as the canonical combined action, while retaining

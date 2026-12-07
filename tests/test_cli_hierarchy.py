@@ -1,6 +1,8 @@
 """Resource discovery, legacy routing, and shared deployment safeguards."""
 
 import json
+import shlex
+from importlib.metadata import version
 
 import click
 import pytest
@@ -8,6 +10,64 @@ from click.testing import CliRunner
 from fleetroll.cli import cli
 from fleetroll.cli_hierarchy import COMMAND_PATHS, GROUP_HELP
 from fleetroll.exceptions import UserError
+
+
+def test_robots_discovery_and_workflow_index():
+    runner = CliRunner()
+    assert "  robots " in runner.invoke(cli, ["--help"]).output
+
+    result = runner.invoke(cli, ["robots"])
+    assert result.exit_code == 0
+    for workflow in ("inspect-host", "check-freshness", "preview-override"):
+        assert workflow in result.stdout
+
+
+def test_robots_catalog_matches_text_and_examples_parse(tmp_path):
+    runner = CliRunner()
+    result = runner.invoke(cli, ["robots", "--json"])
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    catalog = json.loads(result.stdout)
+    assert catalog["schema_version"] == 1
+    assert catalog["fleetroll_version"] == version("fleetroll")
+    assert [recipe["id"] for recipe in catalog["workflows"]] == [
+        "inspect-host",
+        "check-freshness",
+        "preview-override",
+    ]
+    override_file = tmp_path / "test override"
+    override_file.touch()
+    hosts_file = tmp_path / "hosts.list"
+    hosts_file.write_text("host.example.com\n")
+    inputs = {
+        "{host}": "host.example.com",
+        "{override_file}": str(override_file),
+        "{hosts_file}": str(hosts_file),
+    }
+
+    for recipe in catalog["workflows"]:
+        selected = runner.invoke(cli, ["robots", recipe["id"], "--json"])
+        assert selected.exit_code == 0
+        assert json.loads(selected.stdout) == {**catalog, "workflows": [recipe]}
+
+        guide = runner.invoke(cli, ["robots", recipe["id"]])
+        assert guide.exit_code == 0
+        assert recipe["summary"] in guide.stdout
+        for step in recipe["steps"]:
+            assert step["instruction"] in guide.stdout
+            assert shlex.join(step["argv"]) in guide.stdout
+            executable, group, action, *args = step["argv"]
+            assert executable == "fr"
+            command = cli.commands[group].commands[action]
+            with command.make_context(action, [inputs.get(arg, arg) for arg in args]) as ctx:
+                assert not ctx.args
+
+
+def test_robots_rejects_unknown_workflow():
+    result = CliRunner().invoke(cli, ["robots", "unknown", "--json"])
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "inspect-host" in result.stderr
 
 
 @pytest.mark.parametrize("group", GROUP_HELP)

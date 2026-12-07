@@ -112,7 +112,7 @@ uv sync
 Refer to `--help` for complete usage.
 
 Commands are grouped by resource: `host`, `override`, `vault`, `note`, `gather`,
-`fleet`, `rollout`, `data`, and `debug`; `web` stands alone. For example,
+`fleet`, `rollout`, `data`, and `debug`. `robots` and `web` stand alone. For example,
 `fr override --help` lists override actions. `fr` is a shortcut for `fleetroll`.
 The former flat command names remain supported as hidden compatibility aliases.
 Use `fr gather all HOST_OR_FILE` for combined host, Taskcluster, and GitHub
@@ -120,6 +120,26 @@ collection; the legacy `fr gather HOST_OR_FILE` spelling also works. The gather
 action names `all`, `host`, `tc`, and `gh` are reserved: use `./host` for a file
 named `host`, or a FQDN for a hostname matching an action name. Action options
 follow the action, for example `fr gather all --quiet hosts.list`.
+
+### Workflow help for agents
+
+```bash
+uv run fr robots
+uv run fr robots inspect-host
+uv run fr robots --json
+uv run fr robots preview-override --json
+```
+
+`robots` displays workflow help offline. JSON mode emits one object on stdout
+with `schema_version` (currently `1`), `fleetroll_version`, and a `workflows`
+array. Each workflow has an `id`, a `summary`, ordered `steps`, and documentation
+URLs in `references`. A workflow argument limits the array to one entry.
+
+Each step has an `instruction` and an `argv` example starting with `fr`. Replace
+whole placeholder tokens such as `{host}` with the values described in the
+instructions. Follow the conditions in each instruction before running its
+example. The catalog version describes the help format. The referenced command
+outputs have their own contracts.
 
 ### Quickstart
 

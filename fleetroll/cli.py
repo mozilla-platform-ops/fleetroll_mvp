@@ -53,6 +53,7 @@ from .commands import (
     cmd_web,
 )
 from .exceptions import CommandFailureError, FleetRollError, UserError
+from .robots import robots
 from .selection import prepare_selection
 from .ssh import audit_script_body, remote_windows_audit_script, windows_audit_script_body
 from .utils import parse_worker_type, resolve_host_args
@@ -1485,6 +1486,7 @@ def rollout_compare(ctx: click.Context):
 
 
 _groups = install_hierarchy(cli)
+cli.add_command(robots)
 _groups["host"].add_command(host_hold)
 _groups["rollout"].add_command(rollout_compare)
 _groups["rollout"].add_command(
