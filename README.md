@@ -130,10 +130,16 @@ uv run fr robots --json
 uv run fr robots preview-override --json
 ```
 
-`robots` displays workflow help offline. JSON mode emits one object on stdout
-with `schema_version` (currently `1`), `fleetroll_version`, and a `workflows`
-array. Each workflow has an `id`, a `summary`, ordered `steps`, and documentation
-URLs in `references`. A workflow argument limits the array to one entry.
+`robots` opens an offline guide to inspecting recorded state, gathering fresh
+evidence, and reporting or verifying a change. Its command map shows which
+examples read local records, query services, contact hosts, or change state.
+
+JSON mode emits one object on stdout with `schema_version` (currently `1`),
+`fleetroll_version`, and a `workflows` array. The full guide also includes
+an `overview` with a summary, operating flow, quickstart workflow ID, command
+map grouped by effect, and automation guidance. Each workflow has an `id`, a
+`summary`, ordered `steps`, and documentation URLs in `references`. A workflow
+argument returns just that workflow in the array and omits `overview`.
 
 Each step has an `instruction` and an `argv` example starting with `fr`. Replace
 whole placeholder tokens such as `{host}` with the values described in the

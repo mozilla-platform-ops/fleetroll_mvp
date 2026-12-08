@@ -12,12 +12,16 @@ from fleetroll.cli_hierarchy import COMMAND_PATHS, GROUP_HELP
 from fleetroll.exceptions import UserError
 
 
-def test_robots_discovery_and_workflow_index():
+def test_robots_discovery_and_guide():
     runner = CliRunner()
     assert "  robots " in runner.invoke(cli, ["--help"]).output
 
     result = runner.invoke(cli, ["robots"])
     assert result.exit_code == 0
+    assert result.stdout.startswith("Working with Fleetroll")
+    assert "Inspect recorded state first" in result.stdout
+    assert "fr host monitor '{host}' --once --json" in result.stdout
+    assert "fr gather host '{host}'" in result.stdout
     for workflow in ("inspect-host", "check-freshness", "preview-override"):
         assert workflow in result.stdout
 
@@ -30,6 +34,15 @@ def test_robots_catalog_matches_text_and_examples_parse(tmp_path):
     catalog = json.loads(result.stdout)
     assert catalog["schema_version"] == 1
     assert catalog["fleetroll_version"] == version("fleetroll")
+    overview = catalog.pop("overview")
+    assert overview["quickstart_workflow"] == "inspect-host"
+    guide = runner.invoke(cli, ["robots"])
+    for heading, commands in overview["command_map"].items():
+        assert heading in guide.stdout
+        for command, purpose in commands.items():
+            assert command in guide.stdout
+            assert purpose in guide.stdout
+            assert runner.invoke(cli, [*command.split(), "--help"]).exit_code == 0, command
     assert [recipe["id"] for recipe in catalog["workflows"]] == [
         "inspect-host",
         "check-freshness",

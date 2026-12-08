@@ -19,9 +19,80 @@ class Workflow(TypedDict):
     references: list[str]
 
 
+class Overview(TypedDict):
+    summary: str
+    operating_flow: list[str]
+    quickstart_workflow: str
+    command_map: dict[str, dict[str, str]]
+    automation: str
+
+
 _REPOSITORY = "https://github.com/mozilla-platform-ops/fleetroll_mvp/blob/main"
 _MONITOR_DOCS = f"{_REPOSITORY}/docs/reference/monitor-json.md"
 _HOST_SNAPSHOT = ["fr", "host", "monitor", "{host}", "--once", "--json"]
+_OVERVIEW: Overview = {
+    "summary": (
+        "Fleetroll records host audits, Taskcluster observations, and GitHub refs. Use that "
+        "evidence to investigate workers, compare rollouts, and verify changes."
+    ),
+    "operating_flow": [
+        "Inspect recorded state first. Start with a full hostname or an explicit host list. "
+        "Check source timestamps, failed collections, and missing evidence.",
+        "Refresh the sources you need. Gather host state for Puppet or override questions, "
+        "Taskcluster state for worker activity, and GitHub refs for branch comparisons.",
+        "Report what the evidence supports. For rollouts, use fleet status for coverage and "
+        "rollout report for task outcomes. For a requested change, preview the exact targets "
+        "and verify the result with fresh evidence. Check Puppet application separately "
+        "from the file write.",
+    ],
+    "quickstart_workflow": "inspect-host",
+    "command_map": {
+        "Read local records": {
+            "host monitor": "Inspect host configuration, Puppet, and worker evidence.",
+            "data freshness": "Check host and Taskcluster observation coverage and age.",
+            "override show": "Inspect a stored Puppet override by checksum or name.",
+            "vault show": "Inspect a stored vault file by checksum or name.",
+            "note show": "Read operator notes about a host.",
+        },
+        "Report with Taskcluster queries": {
+            "fleet status": "Summarize override coverage in a role or worker pool.",
+            "rollout report": "Compare Taskcluster outcomes for master and applied overrides.",
+            "rollout compare-pools": "Compare like-for-like workloads across two pools.",
+        },
+        "Collect and record evidence": {
+            "gather host": "Contact hosts over SSH and record their state.",
+            "gather tc": "Query Taskcluster and record worker observations.",
+            "gather gh": "Refresh recorded GitHub branch refs.",
+            "gather all": "Run all three collectors for a scoped host population.",
+        },
+        "Read live host state over SSH": {
+            "host diagnose": "Collect live Linux worker checks.",
+            "host idle": "Check live Linux worker activity.",
+            "host hold show": "Check whether a Linux worker has an operator hold.",
+        },
+        "Change managed hosts with --confirm": {
+            "override set": "Deploy a Puppet override. Preview the exact file and targets first.",
+            "override unset": "Remove an override. Use a saved plan for a reviewed population.",
+            "vault set": "Deploy a vault file.",
+            "host hold set": "Place a Linux worker on operator hold.",
+            "host hold clear": "Clear an operator hold.",
+            "host run-puppet": "Invoke the Puppet wrapper on the selected hosts.",
+            "host reboot-if-idle": "Request a reboot after a live idle check.",
+        },
+        "Local tools and records": {
+            "override create": "Check a branch or PR and generate a local override file.",
+            "note add": "Record an operator note locally.",
+            "note clear": "Clear a host's local notes.",
+            "data maintain": "Maintain local Fleetroll data files.",
+            "debug host-script": "Print the audit script used by gather host.",
+            "web": "Open an interactive view of recorded evidence.",
+        },
+    },
+    "automation": (
+        "For scripts, prefer --json where supported and use --once for a finite monitor "
+        "snapshot. Check the exit status and read the command's output contract."
+    ),
+}
 _WORKFLOWS: dict[str, Workflow] = {
     "inspect-host": {
         "summary": "Inspect a host's recorded state and refresh it when needed.",
@@ -116,11 +187,42 @@ _WORKFLOWS: dict[str, Workflow] = {
 }
 
 
+def _show_overview() -> None:
+    click.echo("Working with Fleetroll\n")
+    click.echo(click.wrap_text(_OVERVIEW["summary"], width=88))
+    click.echo("\nHow to investigate a fleet")
+    for number, instruction in enumerate(_OVERVIEW["operating_flow"], start=1):
+        click.echo(
+            click.wrap_text(
+                instruction, width=88, initial_indent=f"{number}. ", subsequent_indent="   "
+            )
+        )
+
+    quickstart = _WORKFLOWS[_OVERVIEW["quickstart_workflow"]]["steps"]
+    click.echo("\nStart with one host (replace {host} with its full hostname)")
+    click.echo(f"  {shlex.join(quickstart[0]['argv'])}")
+    click.echo(f"  {shlex.join(quickstart[1]['argv'])}  # when current evidence is needed")
+    click.echo("  After gathering, repeat the snapshot and check its timestamp and status.")
+
+    click.echo("\nChoose a command")
+    for heading, commands in _OVERVIEW["command_map"].items():
+        click.echo(f"  {heading}")
+        for command, purpose in commands.items():
+            click.echo(f"    {command:<22} {purpose}")
+
+    click.echo("\nWorkflows")
+    for name, recipe in _WORKFLOWS.items():
+        click.echo(f"  fr robots {name:<17} {recipe['summary']}")
+    click.echo()
+    click.echo(click.wrap_text(_OVERVIEW["automation"], width=88))
+    click.echo("Use 'fr robots --json' for this guide and the full recipes.")
+
+
 @click.command()
 @click.argument("workflow", required=False, type=click.Choice(tuple(_WORKFLOWS)))
-@click.option("--json", "json_output", is_flag=True, help="Emit the versioned workflow catalog.")
+@click.option("--json", "json_output", is_flag=True, help="Emit the versioned guide and workflows.")
 def robots(workflow: str | None, *, json_output: bool) -> None:
-    """Show Fleetroll workflows for agents and automation."""
+    """Learn how to work with Fleetroll and find step-by-step workflows."""
     if json_output:
         selected = _WORKFLOWS if workflow is None else {workflow: _WORKFLOWS[workflow]}
         catalog = {
@@ -128,13 +230,13 @@ def robots(workflow: str | None, *, json_output: bool) -> None:
             "fleetroll_version": version("fleetroll"),
             "workflows": [{"id": name, **recipe} for name, recipe in selected.items()],
         }
+        if workflow is None:
+            catalog["overview"] = _OVERVIEW
         click.echo(json.dumps(catalog, indent=2))
         return
 
     if workflow is None:
-        for name, recipe in _WORKFLOWS.items():
-            click.echo(f"{name:<17} {recipe['summary']}")
-        click.echo("\nUse 'fr robots WORKFLOW' for steps or 'fr robots --json' for the catalog.")
+        _show_overview()
         return
 
     recipe = _WORKFLOWS[workflow]
