@@ -97,7 +97,7 @@ _OVERVIEW: Overview = {
             "vault set": "Deploy a vault file.",
             "host hold set": "Place a Linux worker on operator hold.",
             "host hold clear": "Clear an operator hold.",
-            "host run-puppet": "Invoke the Puppet wrapper on the selected hosts.",
+            "host run-puppet": "Run Puppet. Use --only-if-idle to run only on idle Linux hosts.",
             "host reboot-if-idle": "Request a reboot after a live idle check.",
         },
         "Local tools and records": {
