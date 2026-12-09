@@ -51,6 +51,40 @@ GROUP_HELP = {
 }
 
 
+class FleetrollGroup(click.Group):
+    """Explain the command hierarchy in top-level help."""
+
+    def format_help_text(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        super().format_help_text(ctx, formatter)
+        with formatter.section("Workflow help"):
+            formatter.write_text(
+                "Run `uv run fr guide` for an overview, workflows, and JSON examples."
+            )
+
+    def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        groups = []
+        standalone = []
+        for name in self.list_commands(ctx):
+            command = self.get_command(ctx, name)
+            if command is None or command.hidden:
+                continue
+            row = (name, command.get_short_help_str(formatter.width - 6 - len(name)))
+            if isinstance(command, click.Group):
+                groups.append(row)
+            else:
+                standalone.append(row)
+
+        if groups:
+            with formatter.section("Command groups"):
+                formatter.write_text("Use `fr <group> <action>`, for example `fr host monitor`.")
+                formatter.write_text("Run `fr host --help` to see that group's actions.")
+                formatter.write_paragraph()
+                formatter.write_dl(groups)
+        if standalone:
+            with formatter.section("Standalone commands"):
+                formatter.write_dl(standalone)
+
+
 class GatherGroup(click.Group):
     """Route existing gather invocations to the combined action."""
 

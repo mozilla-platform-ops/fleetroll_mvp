@@ -11,7 +11,7 @@ from pathlib import Path
 
 import click
 
-from .cli_hierarchy import install_hierarchy
+from .cli_hierarchy import FleetrollGroup, install_hierarchy
 from .cli_types import (
     DataFreshnessArgs,
     HostAuditArgs,
@@ -121,7 +121,7 @@ def common_options(_func=None, *, timeout_default: int = 10):
     return decorator
 
 
-@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.group(cls=FleetrollGroup, context_settings={"help_option_names": ["-h", "--help"]})
 @click.version_option(version=version("fleetroll"), prog_name="fleetroll")
 @click.option(
     "--debug",
@@ -131,10 +131,7 @@ def common_options(_func=None, *, timeout_default: int = 10):
 )
 @click.pass_context
 def cli(ctx: click.Context, debug: bool):
-    """Fleetroll: inspect fleet health, manage host configuration, and compare rollouts.
-
-    Start with `uv run fr guide` for an overview, workflows, and JSON examples.
-    """
+    """Fleetroll: inspect fleet health, manage host configuration, and compare rollouts."""
     ctx.ensure_object(dict)
     ctx.obj["debug"] = debug
     setup_logging(debug=debug)

@@ -16,8 +16,16 @@ from fleetroll.rollout_report import parse_args as parse_rollout_report_args
 def test_guide_discovery_and_overview():
     runner = CliRunner()
     help_output = runner.invoke(cli, ["--help"]).output
-    introduction, commands = help_output.split("Commands:")
-    assert "Start with `uv run fr guide`" in introduction.split("Options:")[0]
+    introduction, commands = help_output.split("Command groups:\n")
+    workflow_help = introduction.split("Workflow help:\n")[1].split("Options:\n")[0]
+    assert "Run `uv run fr guide`" in workflow_help
+    groups, standalone = commands.split("Standalone commands:\n")
+    assert "Use `fr <group> <action>`, for example `fr host monitor`" in groups
+    assert "Run `fr host --help`" in groups
+    for group in GROUP_HELP:
+        assert f"  {group} " in groups
+    assert "  web " in standalone
+    assert "  web " not in groups
     assert "  guide " not in commands
     assert runner.invoke(cli, ["robots"]).exit_code == 2
 
