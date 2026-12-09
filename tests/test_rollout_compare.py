@@ -6,6 +6,7 @@ import json
 import click
 import pytest
 from click.testing import CliRunner
+from fleetroll import configuration_history
 from fleetroll import rollout_compare as compare
 from fleetroll import rollout_report as report
 from fleetroll.cli import cli
@@ -83,7 +84,11 @@ def test_cross_pool_names_rates_window_and_worker_evidence(env, capsys):
 
 
 @pytest.mark.parametrize("command", ["report", "compare-pools"])
-def test_historical_compaction_is_not_reported_as_collection_outage(env, capsys, command):
+def test_historical_compaction_is_not_reported_as_collection_outage(
+    env, capsys, command, monkeypatch
+):
+    # Keep the fixed observations within compact history's retention window.
+    monkeypatch.setattr(configuration_history, "utc_now", lambda: SINCE + dt.timedelta(days=1))
     # Keep collecting well past the cutoff so its raw snapshots are pruned.
     for host, pool in (("control", "talos-pool"), ("canary", "candidate")):
         for minute in range(30, 901, 3):
