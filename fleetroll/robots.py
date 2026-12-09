@@ -3,14 +3,16 @@
 import json
 import shlex
 from importlib.metadata import version
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import click
 
 
 class Step(TypedDict):
     instruction: str
-    argv: list[str]
+    argv: NotRequired[list[str]]
+    requires: NotRequired[list[str]]
+    pipe_argv: NotRequired[list[str]]
 
 
 class Workflow(TypedDict):
@@ -20,6 +22,7 @@ class Workflow(TypedDict):
 
 
 class Overview(TypedDict):
+    launch: str
     summary: str
     operating_flow: list[str]
     quickstart_workflow: str
@@ -29,8 +32,26 @@ class Overview(TypedDict):
 
 _REPOSITORY = "https://github.com/mozilla-platform-ops/fleetroll_mvp/blob/main"
 _MONITOR_DOCS = f"{_REPOSITORY}/docs/reference/monitor-json.md"
+_VERIFICATION_DOCS = f"{_REPOSITORY}/docs/reference/configuration-verification.md"
 _HOST_SNAPSHOT = ["fr", "host", "monitor", "{host}", "--once", "--json"]
+_FRESHNESS_REPORT = ["fr", "data", "freshness", "{hosts_file}", "--json"]
+_CONDITIONS = {
+    "current_evidence_needed": "Current host evidence is needed.",
+    "host_refreshed": "The host refresh has completed.",
+    "strict_freshness_required": "Every expected host must have fresh data from both sources.",
+    "override_approved": "Approval covers the exact file checksum and target hosts in the preview.",
+    "override_deployed": "The approved override has been deployed to the reviewed hosts.",
+    "fresh_host_audit": "A successful post-deployment host audit is available.",
+    "rollout_refresh_needed": "The rollout needs fresher host, Taskcluster, or GitHub evidence.",
+    "rollout_refreshed": "Rollout evidence was refreshed.",
+    "freshness_reviewed": "Freshness and coverage have been reviewed for this host list.",
+}
+_LAUNCH = (
+    "From the Fleetroll checkout, run `uv run fr robots`. Prefix the examples with `uv run` "
+    "unless the virtual environment is active."
+)
 _OVERVIEW: Overview = {
+    "launch": _LAUNCH,
     "summary": (
         "Fleetroll records host audits, Taskcluster observations, and GitHub refs. Use that "
         "evidence to investigate workers, compare rollouts, and verify changes."
@@ -55,7 +76,7 @@ _OVERVIEW: Overview = {
             "note show": "Read operator notes about a host.",
         },
         "Report with Taskcluster queries": {
-            "fleet status": "Summarize override coverage in a role or worker pool.",
+            "fleet status": "Read local override coverage and query Taskcluster pool queue counts.",
             "rollout report": "Compare Taskcluster outcomes for master and applied overrides.",
             "rollout compare-pools": "Compare like-for-like workloads across two pools.",
         },
@@ -99,11 +120,21 @@ _WORKFLOWS: dict[str, Workflow] = {
         "steps": [
             {
                 "instruction": (
-                    "Replace {host} with the full hostname. Select that key in the JSON object "
-                    "and report the observation timestamp (ts), if present. Check the audit "
-                    "status before relying on the recorded fields."
+                    "Replace {host} with the full hostname. The optional jq projection selects "
+                    "its record and shows audit success and time, configuration verification "
+                    "and source freshness, and Taskcluster lookup and activity. Check the "
+                    "lookup status and read activity alongside its observation timestamp."
                 ),
                 "argv": _HOST_SNAPSHOT,
+                "pipe_argv": [
+                    "jq",
+                    "--arg",
+                    "host",
+                    "{host}",
+                    ".[$host] | {host, ok, ts, configuration: .verification.configuration,\n"
+                    "  freshness: .verification.freshness,\n"
+                    "  taskcluster: (.taskcluster | {observation_ts, latest_lookup_status, last_date_active})}",
+                ],
             },
             {
                 "instruction": (
@@ -111,13 +142,15 @@ _WORKFLOWS: dict[str, Workflow] = {
                     "host and records a new audit."
                 ),
                 "argv": ["fr", "gather", "host", "{host}"],
+                "requires": ["current_evidence_needed"],
             },
             {
                 "instruction": "After gathering, read the snapshot again and check the new audit.",
                 "argv": _HOST_SNAPSHOT,
+                "requires": ["host_refreshed"],
             },
         ],
-        "references": [_MONITOR_DOCS],
+        "references": [_MONITOR_DOCS, _VERIFICATION_DOCS],
     },
     "check-freshness": {
         "summary": "Check the age and coverage of recorded host and Taskcluster data.",
@@ -128,7 +161,7 @@ _WORKFLOWS: dict[str, Workflow] = {
                     "Taskcluster freshness separately. Exit 0 means the report was produced, "
                     "and stale or missing data can still appear in it."
                 ),
-                "argv": ["fr", "data", "freshness", "{hosts_file}", "--json"],
+                "argv": _FRESHNESS_REPORT,
             },
             {
                 "instruction": (
@@ -145,6 +178,7 @@ _WORKFLOWS: dict[str, Workflow] = {
                     "100",
                     "--require-fresh",
                 ],
+                "requires": ["strict_freshness_required"],
             },
         ],
         "references": [f"{_REPOSITORY}/README.md#data-freshness"],
@@ -154,10 +188,9 @@ _WORKFLOWS: dict[str, Workflow] = {
         "steps": [
             {
                 "instruction": (
-                    "Replace {host} with the full hostname and {override_file} with the exact "
-                    "local file to deploy. Review the dry run's target, SHA-256, and worker type "
-                    "compatibility. Applying the override is a separate invocation that "
-                    "requires --confirm."
+                    "Preview the exact file and target. Replace {host} with the full hostname "
+                    "and {override_file} with the local file. Review the target, SHA-256, "
+                    "and worker type compatibility in the dry run."
                 ),
                 "argv": [
                     "fr",
@@ -170,25 +203,91 @@ _WORKFLOWS: dict[str, Workflow] = {
                 ],
             },
             {
-                "instruction": "After deployment, gather fresh host evidence.",
+                "instruction": (
+                    "Stop for approval of the exact file checksum and target hosts. Resume "
+                    "verification only after the approved deployment has happened separately."
+                ),
+                "requires": ["override_approved"],
+            },
+            {
+                "instruction": "Verify after deployment. Gather fresh host evidence.",
                 "argv": ["fr", "gather", "host", "{host}"],
+                "requires": ["override_approved", "override_deployed"],
             },
             {
                 "instruction": (
                     "Check the refreshed audit and match observed.override_sha256 to the preview. "
-                    "Report Puppet application separately based on "
-                    "configured_worker_type.application_status."
+                    "Use configured_worker_type.application_status for override convergence. "
+                    "To verify that a particular Puppet commit landed, inspect "
+                    "verification.components.revision. Check its state and provenance, and "
+                    "compare values.applied_sha to the intended full commit SHA."
                 ),
                 "argv": _HOST_SNAPSHOT,
+                "requires": ["override_approved", "override_deployed", "fresh_host_audit"],
             },
         ],
-        "references": [f"{_REPOSITORY}/README.md#override-management", _MONITOR_DOCS],
+        "references": [
+            f"{_REPOSITORY}/README.md#override-management",
+            _MONITOR_DOCS,
+            _VERIFICATION_DOCS,
+        ],
+    },
+    "assess-rollout": {
+        "summary": "Assess override coverage and Taskcluster outcomes for an explicit host list.",
+        "steps": [
+            {
+                "instruction": (
+                    "Use a file of full hostnames from one Puppet role. Read host and Taskcluster "
+                    "freshness separately. This report reads local records."
+                ),
+                "argv": _FRESHNESS_REPORT,
+            },
+            {
+                "instruction": (
+                    "Refresh the scoped rollout evidence when needed. This contacts hosts over "
+                    "SSH, queries Taskcluster for worker observations, and fetches GitHub refs."
+                ),
+                "argv": ["fr", "gather", "all", "{hosts_file}"],
+                "requires": ["rollout_refresh_needed"],
+            },
+            {
+                "instruction": "After collection, recheck freshness and review gaps before reporting.",
+                "argv": _FRESHNESS_REPORT,
+                "requires": ["rollout_refreshed"],
+            },
+            {
+                "instruction": (
+                    "Replace {role} with the Puppet role shared by the host list. Measure "
+                    "override coverage from local records. The live Taskcluster queue counts "
+                    "cover whole pools, including workers outside this host list."
+                ),
+                "argv": ["fr", "fleet", "status", "{hosts_file}", "--role", "{role}", "--json"],
+                "requires": ["freshness_reviewed"],
+            },
+            {
+                "instruction": (
+                    "Assess task outcomes with the same list. This queries Taskcluster live for "
+                    "worker runs, task metadata, and queue counts, using recorded configuration "
+                    "for attribution. Report exclusions, sample size, and attribution coverage. "
+                    "Read valid JSON even when the report exits 1 with failures or unknowns."
+                ),
+                "argv": ["fr", "rollout", "report", "{hosts_file}", "--json"],
+                "requires": ["freshness_reviewed"],
+            },
+        ],
+        "references": [
+            f"{_REPOSITORY}/README.md#data-freshness",
+            f"{_REPOSITORY}/README.md#override-management",
+            f"{_REPOSITORY}/docs/rollout-report.md",
+        ],
     },
 }
 
 
 def _show_overview() -> None:
     click.echo("Working with Fleetroll\n")
+    click.echo(click.wrap_text(_OVERVIEW["launch"], width=88))
+    click.echo()
     click.echo(click.wrap_text(_OVERVIEW["summary"], width=88))
     click.echo("\nHow to investigate a fleet")
     for number, instruction in enumerate(_OVERVIEW["operating_flow"], start=1):
@@ -226,8 +325,9 @@ def robots(workflow: str | None, *, json_output: bool) -> None:
     if json_output:
         selected = _WORKFLOWS if workflow is None else {workflow: _WORKFLOWS[workflow]}
         catalog = {
-            "schema_version": 1,
+            "schema_version": 2,
             "fleetroll_version": version("fleetroll"),
+            "conditions": _CONDITIONS,
             "workflows": [{"id": name, **recipe} for name, recipe in selected.items()],
         }
         if workflow is None:
@@ -240,10 +340,18 @@ def robots(workflow: str | None, *, json_output: bool) -> None:
         return
 
     recipe = _WORKFLOWS[workflow]
-    click.echo(recipe["summary"])
+    click.echo(click.wrap_text(_LAUNCH, width=88))
+    click.echo(f"\n{recipe['summary']}")
     for number, step in enumerate(recipe["steps"], start=1):
         click.echo(f"\n{number}. {step['instruction']}")
-        click.echo(f"   {shlex.join(step['argv'])}")
+        for condition in step.get("requires", []):
+            click.echo(f"   [Required] {_CONDITIONS[condition]}")
+        if "argv" in step:
+            click.echo(f"   {shlex.join(step['argv'])}")
+        if "pipe_argv" in step:
+            click.echo("   For a compact view with jq:")
+            click.echo(f"   {shlex.join(step['argv'])} |")
+            click.echo(f"   {shlex.join(step['pipe_argv'])}")
     click.echo()
     for reference in recipe["references"]:
         click.echo(reference)

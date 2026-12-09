@@ -126,6 +126,7 @@ follow the action, for example `fr gather all --quiet hosts.list`.
 ```bash
 uv run fr robots
 uv run fr robots inspect-host
+uv run fr robots assess-rollout
 uv run fr robots --json
 uv run fr robots preview-override --json
 ```
@@ -134,18 +135,22 @@ uv run fr robots preview-override --json
 evidence, and reporting or verifying a change. Its command map shows which
 examples read local records, query services, contact hosts, or change state.
 
-JSON mode emits one object on stdout with `schema_version` (currently `1`),
-`fleetroll_version`, and a `workflows` array. The full guide also includes
+JSON mode emits one object on stdout with `schema_version` (currently `2`),
+`fleetroll_version`, a `conditions` map, and a `workflows` array. The full guide also includes
 an `overview` with a summary, operating flow, quickstart workflow ID, command
 map grouped by effect, and automation guidance. Each workflow has an `id`, a
 `summary`, ordered `steps`, and documentation URLs in `references`. A workflow
 argument returns just that workflow in the array and omits `overview`.
 
-Each step has an `instruction` and an `argv` example starting with `fr`. Replace
-whole placeholder tokens such as `{host}` with the values described in the
-instructions. Follow the conditions in each instruction before running its
-example. The catalog version describes the help format. The referenced command
-outputs have their own contracts.
+Each step has an `instruction`. Command steps include an `argv` example starting
+with `fr`. A step without `argv` is a decision point, such as stopping for
+approval. When `requires` is present, establish every listed condition before
+proceeding. The `conditions` map gives the meaning of each ID. `pipe_argv` is an
+optional command that reads the example's stdout. Replace whole placeholder
+tokens such as `{host}` with the values described in the instructions.
+
+Version 2 adds structured conditions and allows decision steps without `argv`.
+The referenced command outputs have their own contracts.
 
 ### Quickstart
 

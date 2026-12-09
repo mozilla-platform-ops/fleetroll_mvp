@@ -10,6 +10,7 @@ from click.testing import CliRunner
 from fleetroll.cli import cli
 from fleetroll.cli_hierarchy import COMMAND_PATHS, GROUP_HELP
 from fleetroll.exceptions import UserError
+from fleetroll.rollout_report import parse_args as parse_rollout_report_args
 
 
 def test_robots_discovery_and_guide():
@@ -19,10 +20,11 @@ def test_robots_discovery_and_guide():
     result = runner.invoke(cli, ["robots"])
     assert result.exit_code == 0
     assert result.stdout.startswith("Working with Fleetroll")
+    assert "uv run fr robots" in result.stdout.split("How to investigate a fleet")[0]
     assert "Inspect recorded state first" in result.stdout
     assert "fr host monitor '{host}' --once --json" in result.stdout
     assert "fr gather host '{host}'" in result.stdout
-    for workflow in ("inspect-host", "check-freshness", "preview-override"):
+    for workflow in ("inspect-host", "check-freshness", "preview-override", "assess-rollout"):
         assert workflow in result.stdout
 
 
@@ -32,7 +34,7 @@ def test_robots_catalog_matches_text_and_examples_parse(tmp_path):
     assert result.exit_code == 0
     assert result.stderr == ""
     catalog = json.loads(result.stdout)
-    assert catalog["schema_version"] == 1
+    assert catalog["schema_version"] == 2
     assert catalog["fleetroll_version"] == version("fleetroll")
     overview = catalog.pop("overview")
     assert overview["quickstart_workflow"] == "inspect-host"
@@ -47,6 +49,7 @@ def test_robots_catalog_matches_text_and_examples_parse(tmp_path):
         "inspect-host",
         "check-freshness",
         "preview-override",
+        "assess-rollout",
     ]
     override_file = tmp_path / "test override"
     override_file.touch()
@@ -56,6 +59,7 @@ def test_robots_catalog_matches_text_and_examples_parse(tmp_path):
         "{host}": "host.example.com",
         "{override_file}": str(override_file),
         "{hosts_file}": str(hosts_file),
+        "{role}": "gecko_t_linux_2404_talos",
     }
 
     for recipe in catalog["workflows"]:
@@ -68,12 +72,40 @@ def test_robots_catalog_matches_text_and_examples_parse(tmp_path):
         assert recipe["summary"] in guide.stdout
         for step in recipe["steps"]:
             assert step["instruction"] in guide.stdout
+            for condition in step.get("requires", []):
+                assert catalog["conditions"][condition] in guide.stdout
+            if "pipe_argv" in step:
+                assert shlex.join(step["pipe_argv"]) in guide.stdout
+            if "argv" not in step:
+                continue
             assert shlex.join(step["argv"]) in guide.stdout
             executable, group, action, *args = step["argv"]
             assert executable == "fr"
+            args = [inputs.get(arg, arg) for arg in args]
+            if (group, action) == ("rollout", "report"):
+                assert parse_rollout_report_args(args).hosts == [str(hosts_file)]
+                continue
             command = cli.commands[group].commands[action]
-            with command.make_context(action, [inputs.get(arg, arg) for arg in args]) as ctx:
+            with command.make_context(action, args) as ctx:
                 assert not ctx.args
+
+
+def test_robots_override_verification_requires_approved_deployment():
+    result = CliRunner().invoke(cli, ["robots", "preview-override", "--json"])
+    assert result.exit_code == 0
+    steps = json.loads(result.stdout)["workflows"][0]["steps"]
+    preview, approval, *verification = steps
+    assert preview["argv"][:3] == ["fr", "override", "set"]
+    assert approval["requires"] == ["override_approved"]
+    assert "argv" not in approval
+    assert [step["argv"][:3] for step in verification] == [
+        ["fr", "gather", "host"],
+        ["fr", "host", "monitor"],
+    ]
+    for step in verification:
+        assert {"override_approved", "override_deployed"} <= set(step["requires"])
+    assert "fresh_host_audit" in verification[-1]["requires"]
+    assert all("--confirm" not in step.get("argv", []) for step in steps)
 
 
 def test_robots_rejects_unknown_workflow():
