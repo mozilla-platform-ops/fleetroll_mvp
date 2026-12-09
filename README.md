@@ -109,10 +109,10 @@ uv sync
 
 ## Usage
 
-Refer to `--help` for complete usage.
+Start with `uv run fr guide` for Fleetroll workflows. Use `--help` for command syntax.
 
 Commands are grouped by resource: `host`, `override`, `vault`, `note`, `gather`,
-`fleet`, `rollout`, `data`, and `debug`. `robots` and `web` stand alone. For example,
+`fleet`, `rollout`, `data`, and `debug`. `web` stands alone. For example,
 `fr override --help` lists override actions. `fr` is a shortcut for `fleetroll`.
 The former flat command names remain supported as hidden compatibility aliases.
 Use `fr gather all HOST_OR_FILE` for combined host, Taskcluster, and GitHub
@@ -124,14 +124,14 @@ follow the action, for example `fr gather all --quiet hosts.list`.
 ### Workflow help for agents
 
 ```bash
-uv run fr robots
-uv run fr robots inspect-host
-uv run fr robots assess-rollout
-uv run fr robots --json
-uv run fr robots preview-override --json
+uv run fr guide
+uv run fr guide inspect-host
+uv run fr guide assess-rollout
+uv run fr guide --json
+uv run fr guide preview-override --json
 ```
 
-`robots` opens an offline guide to inspecting recorded state, gathering fresh
+`guide` opens an offline guide to inspecting recorded state, gathering fresh
 evidence, and reporting or verifying a change. Its command map shows which
 examples read local records, query services, contact hosts, or change state.
 

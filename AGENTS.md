@@ -10,7 +10,8 @@ Prefer Fleetroll commands for inspecting or changing managed hosts.
 This includes checking roles, overrides, Puppet state, worker pools,
 and deploying or removing overrides and vault files.
 
-- Start with README.md and `uv run fleetroll --help`.
+- Start with `uv run fr guide` for Fleetroll workflows and
+  `uv run fleetroll --help` for command syntax.
 - Use `<command> --help` to check flags before presenting commands.
 - Use direct SSH or custom scripts only when Fleetroll lacks the
   required capability or when debugging Fleetroll itself.

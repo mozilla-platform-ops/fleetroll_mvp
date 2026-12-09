@@ -47,7 +47,7 @@ _CONDITIONS = {
     "freshness_reviewed": "Freshness and coverage have been reviewed for this host list.",
 }
 _LAUNCH = (
-    "From the Fleetroll checkout, run `uv run fr robots`. Prefix the examples with `uv run` "
+    "From the Fleetroll checkout, run `uv run fr guide`. Prefix the examples with `uv run` "
     "unless the virtual environment is active."
 )
 _OVERVIEW: Overview = {
@@ -311,17 +311,17 @@ def _show_overview() -> None:
 
     click.echo("\nWorkflows")
     for name, recipe in _WORKFLOWS.items():
-        click.echo(f"  fr robots {name:<17} {recipe['summary']}")
+        click.echo(f"  fr guide {name:<17} {recipe['summary']}")
     click.echo()
     click.echo(click.wrap_text(_OVERVIEW["automation"], width=88))
-    click.echo("Use 'fr robots --json' for this guide and the full recipes.")
+    click.echo("Use 'fr guide --json' for this guide and the full recipes.")
 
 
-@click.command()
+@click.command(hidden=True)
 @click.argument("workflow", required=False, type=click.Choice(tuple(_WORKFLOWS)))
 @click.option("--json", "json_output", is_flag=True, help="Emit the versioned guide and workflows.")
-def robots(workflow: str | None, *, json_output: bool) -> None:
-    """Learn how to work with Fleetroll and find step-by-step workflows."""
+def guide(workflow: str | None, *, json_output: bool) -> None:
+    """Find recipes for host checks, overrides, and rollouts."""
     if json_output:
         selected = _WORKFLOWS if workflow is None else {workflow: _WORKFLOWS[workflow]}
         catalog = {

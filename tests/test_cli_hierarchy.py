@@ -13,14 +13,18 @@ from fleetroll.exceptions import UserError
 from fleetroll.rollout_report import parse_args as parse_rollout_report_args
 
 
-def test_robots_discovery_and_guide():
+def test_guide_discovery_and_overview():
     runner = CliRunner()
-    assert "  robots " in runner.invoke(cli, ["--help"]).output
+    help_output = runner.invoke(cli, ["--help"]).output
+    introduction, commands = help_output.split("Commands:")
+    assert "Start with `uv run fr guide`" in introduction.split("Options:")[0]
+    assert "  guide " not in commands
+    assert runner.invoke(cli, ["robots"]).exit_code == 2
 
-    result = runner.invoke(cli, ["robots"])
+    result = runner.invoke(cli, ["guide"])
     assert result.exit_code == 0
     assert result.stdout.startswith("Working with Fleetroll")
-    assert "uv run fr robots" in result.stdout.split("How to investigate a fleet")[0]
+    assert "uv run fr guide" in result.stdout.split("How to investigate a fleet")[0]
     assert "Inspect recorded state first" in result.stdout
     assert "fr host monitor '{host}' --once --json" in result.stdout
     assert "fr gather host '{host}'" in result.stdout
@@ -28,9 +32,9 @@ def test_robots_discovery_and_guide():
         assert workflow in result.stdout
 
 
-def test_robots_catalog_matches_text_and_examples_parse(tmp_path):
+def test_guide_catalog_matches_text_and_examples_parse(tmp_path):
     runner = CliRunner()
-    result = runner.invoke(cli, ["robots", "--json"])
+    result = runner.invoke(cli, ["guide", "--json"])
     assert result.exit_code == 0
     assert result.stderr == ""
     catalog = json.loads(result.stdout)
@@ -38,7 +42,7 @@ def test_robots_catalog_matches_text_and_examples_parse(tmp_path):
     assert catalog["fleetroll_version"] == version("fleetroll")
     overview = catalog.pop("overview")
     assert overview["quickstart_workflow"] == "inspect-host"
-    guide = runner.invoke(cli, ["robots"])
+    guide = runner.invoke(cli, ["guide"])
     for heading, commands in overview["command_map"].items():
         assert heading in guide.stdout
         for command, purpose in commands.items():
@@ -63,11 +67,11 @@ def test_robots_catalog_matches_text_and_examples_parse(tmp_path):
     }
 
     for recipe in catalog["workflows"]:
-        selected = runner.invoke(cli, ["robots", recipe["id"], "--json"])
+        selected = runner.invoke(cli, ["guide", recipe["id"], "--json"])
         assert selected.exit_code == 0
         assert json.loads(selected.stdout) == {**catalog, "workflows": [recipe]}
 
-        guide = runner.invoke(cli, ["robots", recipe["id"]])
+        guide = runner.invoke(cli, ["guide", recipe["id"]])
         assert guide.exit_code == 0
         assert recipe["summary"] in guide.stdout
         for step in recipe["steps"]:
@@ -90,8 +94,8 @@ def test_robots_catalog_matches_text_and_examples_parse(tmp_path):
                 assert not ctx.args
 
 
-def test_robots_override_verification_requires_approved_deployment():
-    result = CliRunner().invoke(cli, ["robots", "preview-override", "--json"])
+def test_guide_override_verification_requires_approved_deployment():
+    result = CliRunner().invoke(cli, ["guide", "preview-override", "--json"])
     assert result.exit_code == 0
     steps = json.loads(result.stdout)["workflows"][0]["steps"]
     preview, approval, *verification = steps
@@ -108,8 +112,8 @@ def test_robots_override_verification_requires_approved_deployment():
     assert all("--confirm" not in step.get("argv", []) for step in steps)
 
 
-def test_robots_rejects_unknown_workflow():
-    result = CliRunner().invoke(cli, ["robots", "unknown", "--json"])
+def test_guide_rejects_unknown_workflow():
+    result = CliRunner().invoke(cli, ["guide", "unknown", "--json"])
     assert result.exit_code == 2
     assert result.stdout == ""
     assert "inspect-host" in result.stderr

@@ -36,10 +36,11 @@ Both `fleetroll` and `fr` expose the same hierarchy.
 Former flat names remain hidden compatibility aliases, without deprecation
 warnings or a removal schedule. They use the same implementation and accept
 existing flags, positional arguments, and option placement.
-Resource group help lists canonical actions; top-level help lists
-groups and the standalone `robots` and `web` commands. A resource group invoked
-without arguments displays its help. `robots` opens the Fleetroll operating
-guide and links to individual workflows.
+Top-level help points to `guide` above the options and command list. `guide`
+opens the Fleetroll operating guide and links to individual workflows. The
+command list shows resource groups and the standalone `web` command. Resource
+group help lists canonical actions. A resource group invoked without arguments
+displays its help.
 
 `gather` needs special compatibility routing because it is already a command.
 Use `gather all HOST_OR_FILE` as the canonical combined action, while retaining
