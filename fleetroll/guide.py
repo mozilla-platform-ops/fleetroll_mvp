@@ -111,7 +111,10 @@ _OVERVIEW: Overview = {
     },
     "automation": (
         "For scripts, prefer --json where supported and use --once for a finite monitor "
-        "snapshot. Check the exit status and read the command's output contract."
+        "snapshot. Check the exit status and read the command's output contract. "
+        "For managed hosts, leave --audit-log unset unless the operator requests a custom path. "
+        "The default keeps write records in the standard audit log and downloaded overrides "
+        "in the monitor's cache. Capture command output separately for a per-run artifact."
     ),
 }
 _WORKFLOWS: dict[str, Workflow] = {
@@ -190,7 +193,8 @@ _WORKFLOWS: dict[str, Workflow] = {
                 "instruction": (
                     "Preview the exact file and target. Replace {host} with the full hostname "
                     "and {override_file} with the local file. Review the target, SHA-256, "
-                    "and worker type compatibility in the dry run."
+                    "and worker type compatibility in the dry run. Leave --audit-log unset "
+                    "unless the operator requests a custom path."
                 ),
                 "argv": [
                     "fr",
