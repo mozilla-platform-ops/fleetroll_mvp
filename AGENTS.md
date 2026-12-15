@@ -15,10 +15,11 @@ and deploying or removing overrides and vault files.
 - Use `<command> --help` to check flags before presenting commands.
 - Use direct SSH or custom scripts only when Fleetroll lacks the
   required capability or when debugging Fleetroll itself.
-- Leave `--audit-log` unset for operations on managed hosts unless the user
-  explicitly requests a custom path. The default keeps write records in
-  `~/.fleetroll/audit.jsonl` and downloaded overrides in the monitor's cache.
-  When you need a per-run artifact, capture the command output separately.
+- Leave `--audit-log` unset for operations on fleet hosts, including test
+  workers and rollout canaries, unless the user explicitly requests a custom
+  path. The default keeps write records in `~/.fleetroll/audit.jsonl` and
+  downloaded overrides in the monitor's cache. When you need a per-run
+  artifact, capture the command output separately.
 
 ### Inspecting hosts
 

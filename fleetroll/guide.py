@@ -112,7 +112,8 @@ _OVERVIEW: Overview = {
     "automation": (
         "For scripts, prefer --json where supported and use --once for a finite monitor "
         "snapshot. Check the exit status and read the command's output contract. "
-        "For managed hosts, leave --audit-log unset unless the operator requests a custom path. "
+        "For fleet hosts, including test workers and rollout canaries, leave --audit-log "
+        "unset unless the operator requests a custom path. "
         "The default keeps write records in the standard audit log and downloaded overrides "
         "in the monitor's cache. Capture command output separately for a per-run artifact."
     ),
