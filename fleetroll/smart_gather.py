@@ -29,6 +29,7 @@ class HostSchedule:
     consecutive_failures: int = 0
     override_present: bool | None = None
     last_success: datetime | None = None
+    outcome: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,7 +80,13 @@ class ScanSummary:
 def format_scan_summary(summary: ScanSummary) -> str:
     """Render a single tail-friendly line without embedding multiline errors."""
     status = (
-        "failed" if summary.failed or summary.problem else "unknown" if summary.unknown else "ok"
+        "partial"
+        if summary.succeeded and (summary.failed or summary.unknown or summary.problem)
+        else "failed"
+        if summary.failed or summary.problem
+        else "unknown"
+        if summary.unknown
+        else "ok"
     )
     line = (
         f"{summary.finished_at.isoformat()} {summary.population} {summary.collector} "
@@ -148,6 +155,9 @@ class ScheduleStore:
                 self.conn = None
                 return
             self.conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            self.source_has_outcome = "outcome" in {
+                row[1] for row in self.conn.execute("PRAGMA table_info(source_schedule)")
+            }
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path)
@@ -164,8 +174,14 @@ class ScheduleStore:
             last_attempt TEXT NOT NULL,
             last_success TEXT,
             failures INTEGER NOT NULL DEFAULT 0,
+            outcome TEXT,
             PRIMARY KEY (population, source)
         )""")
+        if "outcome" not in {
+            row[1] for row in self.conn.execute("PRAGMA table_info(source_schedule)")
+        }:
+            self.conn.execute("ALTER TABLE source_schedule ADD COLUMN outcome TEXT")
+        self.source_has_outcome = True
         self.conn.commit()
 
     def close(self) -> None:
@@ -225,8 +241,15 @@ class ScheduleStore:
         """Read a population/source schedule without coupling it to host retries."""
         if self.conn is None:
             return HostSchedule(priority)
+        query = (
+            "SELECT last_attempt, failures, last_success, outcome FROM source_schedule "
+            "WHERE population = ? AND source = ?"
+            if self.source_has_outcome
+            else "SELECT last_attempt, failures, last_success, NULL FROM source_schedule "
+            "WHERE population = ? AND source = ?"
+        )
         row = self.conn.execute(
-            "SELECT last_attempt, failures, last_success FROM source_schedule WHERE population = ? AND source = ?",
+            query,
             (population, source),
         ).fetchone()
         if row is None:
@@ -236,9 +259,18 @@ class ScheduleStore:
             datetime.fromisoformat(row[0]),
             row[1],
             last_success=datetime.fromisoformat(row[2]) if row[2] else None,
+            outcome=row[3],
         )
 
-    def record_source(self, population: str, source: str, at: datetime, *, succeeded: bool) -> None:
+    def record_source(
+        self,
+        population: str,
+        source: str,
+        at: datetime,
+        *,
+        succeeded: bool,
+        outcome: str | None = None,
+    ) -> None:
         """Record an independently completed population/source attempt."""
         if self.conn is None:
             raise RuntimeError("cannot record in an empty read-only schedule store")
@@ -246,19 +278,21 @@ class ScheduleStore:
         with self.conn:
             self.conn.execute(
                 """INSERT INTO source_schedule
-                   (population, source, last_attempt, last_success, failures)
-                   VALUES (?, ?, ?, ?, ?)
+                   (population, source, last_attempt, last_success, failures, outcome)
+                   VALUES (?, ?, ?, ?, ?, ?)
                    ON CONFLICT(population, source) DO UPDATE SET
                      last_attempt = excluded.last_attempt,
                      last_success = CASE WHEN ? THEN excluded.last_success
                                          ELSE source_schedule.last_success END,
-                     failures = CASE WHEN ? THEN 0 ELSE source_schedule.failures + 1 END""",
+                     failures = CASE WHEN ? THEN 0 ELSE source_schedule.failures + 1 END,
+                     outcome = excluded.outcome""",
                 (
                     population,
                     source,
                     timestamp,
                     timestamp if succeeded else None,
                     0 if succeeded else 1,
+                    outcome or ("ok" if succeeded else "failed"),
                     succeeded,
                     succeeded,
                 ),

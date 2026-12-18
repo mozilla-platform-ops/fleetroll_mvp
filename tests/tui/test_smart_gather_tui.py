@@ -20,6 +20,7 @@ def test_starts_paused_with_dashboard_and_colored_status(tmp_path):
         session.wait_for("PAUSED", timeout=10)
         session.wait_for("linux", timeout=10)
         session.wait_for("Space resume", timeout=10)
+        session.wait_for("EVENTS", timeout=10)
         display = session.capture()
         assert "github" in display
         assert "SMART GATHER  |  PAUSED" in display.splitlines()[0]

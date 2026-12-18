@@ -17,6 +17,7 @@ from fleetroll.smart_gather_tui import (
     DashboardCell,
     DashboardRow,
     ViewState,
+    _age,
     dashboard_lines,
     draw_screen,
     screen_lines,
@@ -83,9 +84,29 @@ def test_scan_summary_is_one_line_and_includes_failure_counts():
     )
     line = format_scan_summary(summary)
     assert "\n" not in line
-    assert "linux host failed attempted=5 ok=3 failed=1 unknown=1" in line
+    assert "linux host partial attempted=5 ok=3 failed=1 unknown=1" in line
     assert "details=inspect /path/to/log" in line
     assert "next=2026-01-01T00:10:00+00:00" in line
+
+
+def test_partial_and_complete_failure_are_distinct():
+    base = {
+        "finished_at": NOW,
+        "population": "linux",
+        "collector": "host",
+        "attempted": 280,
+        "unknown": 0,
+        "elapsed": timedelta(seconds=1),
+    }
+    assert " host partial " in format_scan_summary(ScanSummary(**base, succeeded=279, failed=1))
+    assert " host failed " in format_scan_summary(ScanSummary(**base, succeeded=0, failed=280))
+
+
+def test_recent_last_age_is_stable_but_next_keeps_seconds():
+    assert _age(NOW - timedelta(seconds=1), NOW) == "<1m"
+    assert _age(NOW - timedelta(seconds=59), NOW) == "<1m"
+    assert _age(NOW - timedelta(seconds=60), NOW) == "1m"
+    assert _age(NOW + timedelta(seconds=20), NOW, future=True) == "20s"
 
 
 def test_store_survives_restart_and_preserves_override_on_failure(tmp_path):
@@ -127,6 +148,28 @@ def test_source_schedules_are_independent_of_one_another_and_hosts(tmp_path):
     assert store.get_source("all", "github", Priority.FOCUS).consecutive_failures == 1
     assert store.get_source("mac", "tc", Priority.INFREQUENT).last_attempt is None
     store.close()
+
+
+def test_old_source_schedule_can_be_read_and_migrated(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE source_schedule (population TEXT, source TEXT, last_attempt TEXT, "
+            "last_success TEXT, failures INTEGER, PRIMARY KEY (population, source))"
+        )
+        conn.execute(
+            "INSERT INTO source_schedule VALUES (?, ?, ?, ?, ?)",
+            ("linux", "tc", NOW.isoformat(), None, 1),
+        )
+    readonly = ScheduleStore(path, read_only=True)
+    assert readonly.get_source("linux", "tc", Priority.FOCUS).outcome is None
+    readonly.close()
+    writable = ScheduleStore(path)
+    writable.record_source("linux", "tc", NOW, succeeded=False, outcome="partial")
+    assert writable.get_source("linux", "tc", Priority.FOCUS).outcome == "partial"
+    writable.close()
 
 
 def test_load_inventory_includes_unknown_hosts_and_rejects_cross_platform_duplicates(tmp_path):
@@ -197,8 +240,9 @@ def test_events_fill_space_after_dashboard_and_resize():
     tall = screen_lines("PAUSED", events, 9, 80, dashboard=dashboard, paused=True)
     short = screen_lines("PAUSED", events, 7, 80, dashboard=dashboard, paused=True)
     assert tall[1:5] == dashboard
-    assert tall[5:-1] == ["two", "three", "four"]
-    assert short[5:-1] == ["four"]
+    assert tall[5].startswith("─ EVENTS")
+    assert tall[6:-1] == ["three", "four"]
+    assert short[5].startswith("─ EVENTS")
     assert "Space resume" in tall[-1]
 
 

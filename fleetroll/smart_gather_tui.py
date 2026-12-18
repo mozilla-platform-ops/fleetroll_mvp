@@ -14,6 +14,7 @@ class DashboardCell:
     label: str
     last: datetime | None = None
     next: datetime | None = None
+    severity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -28,9 +29,9 @@ def _age(value: datetime | None, now: datetime, *, future: bool = False) -> str:
         return "-"
     seconds = int((value - now if future else now - value).total_seconds())
     if seconds <= 0:
-        return "now" if future else "0s"
+        return "now" if future else "<1m"
     if seconds < 60:
-        return f"{seconds}s"
+        return f"{seconds}s" if future else "<1m"
     if seconds < 3600:
         return f"{seconds // 60}m"
     if seconds < 86400:
@@ -119,6 +120,9 @@ def screen_lines(
     visible_dashboard = list(dashboard[: max(0, height - 2)])
     result.extend(line[:width] for line in visible_dashboard)
     log_height = height - 2 - len(visible_dashboard)
+    if dashboard and log_height > 0:
+        result.append(("─ EVENTS " + "─" * width)[:width])
+        log_height -= 1
     end = max(0, len(events) - max(0, scroll))
     start = max(0, end - log_height)
     selected = events[start:end] if log_height else ()
@@ -178,8 +182,10 @@ def draw_screen(
                 if cell is None or col >= text_width:
                     continue
                 label = cell.label.lower()
-                kind = (
-                    "failed"
+                kind = cell.severity or (
+                    "active"
+                    if "partial" in label
+                    else "failed"
                     if "fail" in label
                     else "active"
                     if label == "scanning"

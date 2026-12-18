@@ -59,7 +59,7 @@ coverage from its batch status. The event pane fills remaining rows. On short
 terminals `[` and `]` scroll the dashboard without moving the fixed bars.
 
 The event log has one timestamped summary line per completed scan population
-and collection type. Include the platform, collector, attempted and successful
+and collection type, separated from the dashboard by an EVENTS divider. Include the platform, collector, attempted and successful
 counts, failure or unknown counts, elapsed time, and the next scheduled attempt
 where available. A partial or failed scan must be distinguishable from success.
 Suppress collectors' per-host and multiline output in this mode; preserve
@@ -67,3 +67,7 @@ actionable error details in a separate inspectable record and refer to it from
 the summary. Preview may show per-host decisions and reasons. Avoid printing idle
 polling messages. Handle terminal resizing and small windows without hiding
 failures or corrupting the display.
+
+Mixed successful and unsuccessful results are labeled partial; an entirely
+unsuccessful scan is failed. Partial Taskcluster scans still retry with backoff.
+Recent LAST ages remain at `<1m` until a minute has elapsed.

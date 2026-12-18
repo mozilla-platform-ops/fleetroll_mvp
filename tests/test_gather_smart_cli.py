@@ -8,7 +8,7 @@ from click.testing import CliRunner
 from fleetroll.cli import cli
 from fleetroll.commands.gather_tc import TcFetchResult
 from fleetroll.smart_gather import Priority, SchedulePolicy, ScheduleStore, load_inventories
-from fleetroll.smart_gather_runtime import Watcher, run_watcher
+from fleetroll.smart_gather_runtime import Watcher, capture_collector_output, run_watcher
 
 
 def test_preview_reads_inventory_without_creating_state(tmp_path, monkeypatch):
@@ -126,8 +126,82 @@ def test_tc_scan_reports_partial_counts_and_schedules_retry(tmp_path, monkeypatc
         return_value=TcFetchResult(2, 1, 1, 0, 0, ()),
     )
     watcher.source_scan(store, "linux", "tc", ["a", "b"])
-    assert "linux tc failed attempted=2 ok=1 failed=1 unknown=0" in watcher.events[0]
+    assert "linux tc partial attempted=2 ok=1 failed=1 unknown=0" in watcher.events[0]
     assert store.get_source("linux", "tc", Priority.FOCUS).consecutive_failures == 1
+    assert store.get_source("linux", "tc", Priority.FOCUS).outcome == "partial"
+    store.close()
+
+
+def test_collector_captures_existing_stderr_logging_handler():
+    import io
+    import logging
+    import sys
+
+    logger = logging.getLogger("fleetroll.github")
+    handler = logging.StreamHandler(sys.stderr)
+    logger.addHandler(handler)
+    output = io.StringIO()
+    try:
+        with capture_collector_output(output):
+            logger.warning("repository unavailable")
+        assert "repository unavailable" in output.getvalue()
+        assert handler.stream is sys.stderr
+    finally:
+        logger.removeHandler(handler)
+
+
+def test_github_warning_is_saved_without_corrupting_screen(tmp_path, monkeypatch, mocker, capsys):
+    import logging
+    import sys
+
+    from fleetroll.github import GithubFetchResult
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    store = ScheduleStore(directory / "schedule.db")
+    watcher = Watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy())
+    logger = logging.getLogger("fleetroll.github")
+    handler = logging.StreamHandler(sys.stderr)
+    logger.addHandler(handler)
+
+    def fetch(**_kwargs):
+        logger.warning("repository unavailable")
+        return GithubFetchResult(skipped=False, pools_found=1)
+
+    mocker.patch("fleetroll.smart_gather_runtime.do_github_fetch", side_effect=fetch)
+    try:
+        watcher.source_scan(store, "all", "github", [])
+        assert "repository unavailable" in (directory / "smart-gather-errors.log").read_text()
+        assert "details=" in watcher.events[0]
+        assert "repository unavailable" not in capsys.readouterr().err
+    finally:
+        logger.removeHandler(handler)
+        store.close()
+
+
+def test_github_partial_fetch_is_reported_as_partial(tmp_path, monkeypatch, mocker):
+    from fleetroll.github import GithubFetchResult
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    store = ScheduleStore(directory / "schedule.db")
+    watcher = Watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy())
+    mocker.patch(
+        "fleetroll.smart_gather_runtime.do_github_fetch",
+        return_value=GithubFetchResult(
+            skipped=False,
+            branches_requested=2,
+            branches_found=1,
+            pools_found=1,
+            errors=("missing branch",),
+        ),
+    )
+    watcher.source_scan(store, "all", "github", [])
+    assert "github partial attempted=3 ok=2 failed=1" in watcher.events[0]
+    watcher.update_dashboard(store, datetime.now(UTC))
+    assert watcher.dashboard[-1].host.label == "partial"
     store.close()
 
 
@@ -249,6 +323,7 @@ def test_dashboard_uses_persisted_host_and_source_results(tmp_path, monkeypatch)
     watcher.update_dashboard(store, now)
     linux, github = watcher.dashboard
     assert linux.host.label == "1/2 seen 1 fail"
+    assert linux.host.severity == "partial"
     assert linux.tc is not None
     assert linux.tc.label == "failed"
     assert github.host.label == "unknown"

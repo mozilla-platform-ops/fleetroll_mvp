@@ -6,6 +6,8 @@ import contextlib
 import curses
 import fcntl
 import io
+import logging
+import sys
 import threading
 import time
 from collections import deque
@@ -27,6 +29,34 @@ from .smart_gather import (
     schedule_host,
 )
 from .smart_gather_tui import DashboardCell, DashboardRow, ViewState, dashboard_lines, draw_screen
+
+
+@contextlib.contextmanager
+def capture_collector_output(output: io.StringIO, log_output: io.StringIO | None = None):
+    """Capture collector output and existing console handlers during a scan."""
+    handlers = []
+    for logger in (
+        logging.getLogger(),
+        logging.getLogger("fleetroll"),
+        logging.getLogger("fleetroll.github"),
+    ):
+        for handler in logger.handlers:
+            if (
+                isinstance(handler, logging.StreamHandler)
+                and not isinstance(handler, logging.FileHandler)
+                and handler not in handlers
+                and handler.stream in (sys.stdout, sys.stderr)
+            ):
+                handlers.append(handler)
+    streams = [(handler, handler.stream) for handler in handlers]
+    try:
+        for handler, _ in streams:
+            handler.setStream(log_output if log_output is not None else output)
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            yield
+    finally:
+        for handler, stream in streams:
+            handler.setStream(stream)
 
 
 class Watcher:
@@ -100,14 +130,19 @@ class Watcher:
             tc_label = (
                 "unknown"
                 if tc.last_attempt is None
-                else "failed"
-                if tc.consecutive_failures
-                else "ok"
+                else tc.outcome or ("failed" if tc.consecutive_failures else "ok")
             )
             rows.append(
                 DashboardRow(
                     platform,
-                    DashboardCell(label, max(attempts) if attempts else None, next_host),
+                    DashboardCell(
+                        label,
+                        max(attempts) if attempts else None,
+                        next_host,
+                        severity=("partial" if failures < len(hosts) else "failed")
+                        if failures
+                        else None,
+                    ),
                     DashboardCell(
                         tc_label, tc.last_attempt, schedule_host(tc, now, self.policy).due_at
                     ),
@@ -115,7 +150,9 @@ class Watcher:
             )
         gh = store.get_source("all", "github", Priority.FOCUS)
         gh_label = (
-            "unknown" if gh.last_attempt is None else "failed" if gh.consecutive_failures else "ok"
+            "unknown"
+            if gh.last_attempt is None
+            else gh.outcome or ("failed" if gh.consecutive_failures else "ok")
         )
         rows.append(
             DashboardRow(
@@ -164,7 +201,7 @@ class Watcher:
         results = {}
         error = ""
         try:
-            with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+            with capture_collector_output(captured):
                 summary = cmd_host_audit_batch(hosts, args)
             results = {result["host"]: result for result in summary["results"]}
         except Exception as exc:
@@ -230,6 +267,7 @@ class Watcher:
             self.status = f"Scanning {population} {source}"
         start = datetime.now(UTC)
         output = io.StringIO()
+        diagnostics = io.StringIO()
         error = ""
         unknown = 0
         attempted = 1
@@ -237,7 +275,7 @@ class Watcher:
         failed = 0
         warnings: tuple[str, ...] = ()
         try:
-            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            with capture_collector_output(output, diagnostics):
                 if source == "tc":
                     tc = cmd_tc_fetch(
                         TcFetchArgs(host=hosts[0], hosts=hosts, quiet=True, verbose=0),
@@ -254,19 +292,39 @@ class Watcher:
                 else:
                     result = do_github_fetch(override_delay=True, quiet=True)
                     error = "; ".join(result.errors)
-                    succeeded = int(not error)
-                    failed = int(bool(error))
+                    attempted = result.branches_requested + 1  # Windows pool data is one source.
+                    succeeded = result.branches_found + int(result.pools_found > 0)
+                    failed = max(0, attempted - succeeded)
         except Exception as exc:
             error = str(exc) or type(exc).__name__
             attempted = len(hosts) if source == "tc" else 1
             unknown = attempted
         end = datetime.now(UTC)
         store.record_source(
-            population, source, end, succeeded=not error and not failed and not unknown
+            population,
+            source,
+            end,
+            succeeded=not error and not failed and not unknown,
+            outcome=(
+                "partial"
+                if succeeded and (error or failed or unknown)
+                else "failed"
+                if error or failed
+                else "unknown"
+                if unknown
+                else "ok"
+            ),
         )
         detail = None
-        if error or failed or unknown or warnings:
-            detail = self.details(error + "\n" + "; ".join(warnings) + "\n" + output.getvalue())
+        if error or failed or unknown or warnings or diagnostics.getvalue().strip():
+            detail = self.details(
+                error
+                + "\n"
+                + "; ".join(warnings)
+                + "\n"
+                + diagnostics.getvalue()
+                + output.getvalue()
+            )
         priority = (
             Priority.FOCUS
             if population == "all" or population in self.focused
@@ -398,6 +456,7 @@ def run_watcher(
                     cell_attrs = {
                         "failed": curses.color_pair(2) | curses.A_BOLD,
                         "active": curses.color_pair(3) | curses.A_BOLD,
+                        "partial": curses.color_pair(3) | curses.A_BOLD,
                         "ok": curses.color_pair(4),
                     }
             worker = threading.Thread(target=watcher.run, daemon=True)
