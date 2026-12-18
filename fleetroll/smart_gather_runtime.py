@@ -390,7 +390,7 @@ def run_watcher(
             with contextlib.suppress(curses.error):
                 if curses.has_colors():
                     curses.start_color()
-                    curses.init_pair(1, curses.COLOR_WHITE, curses.COLOR_BLUE)
+                    curses.init_pair(1, curses.COLOR_BLACK, curses.COLOR_CYAN)
                     curses.init_pair(2, curses.COLOR_RED, curses.COLOR_BLACK)
                     curses.init_pair(3, curses.COLOR_YELLOW, curses.COLOR_BLACK)
                     curses.init_pair(4, curses.COLOR_GREEN, curses.COLOR_BLACK)
@@ -406,13 +406,14 @@ def run_watcher(
             try:
                 while True:
                     with watcher.lock:
-                        status, events = watcher.status, list(watcher.events)
+                        events = list(watcher.events)
                         paused, active, rows = (
                             watcher.paused,
                             watcher.active_scan,
                             list(watcher.dashboard),
                         )
                         target = watcher.active_target
+                        failure = watcher.failure
                     if target:
                         updated = []
                         for row in rows:
@@ -430,6 +431,8 @@ def run_watcher(
                         if paused
                         else "RUNNING"
                     )
+                    if failure:
+                        state = f"STOPPED · {failure}"
                     height, width = screen.getmaxyx()
                     del height
                     lines = (
@@ -438,7 +441,7 @@ def run_watcher(
                     view.dashboard_scroll = min(view.dashboard_scroll, max(0, len(lines) - 1))
                     draw_screen(
                         screen,
-                        f" SMART GATHER  {state}  {status}",
+                        f" ✦ SMART GATHER  |  {state}",
                         events,
                         view,
                         dashboard=lines,

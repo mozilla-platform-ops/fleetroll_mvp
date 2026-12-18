@@ -168,6 +168,23 @@ def test_tui_starts_worker_and_quits_cleanly(tmp_path, monkeypatch, mocker):
     assert screen.refresh.called
 
 
+def test_status_bars_use_dark_text_on_light_background(tmp_path, monkeypatch, mocker):
+    import curses
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (4, 80)
+    screen.getch.return_value = ord("q")
+    mocker.patch.object(Watcher, "run")
+    mocker.patch("fleetroll.smart_gather_runtime.curses.wrapper", side_effect=lambda fn: fn(screen))
+    mocker.patch("fleetroll.smart_gather_runtime.curses.has_colors", return_value=True)
+    mocker.patch("fleetroll.smart_gather_runtime.curses.start_color")
+    init_pair = mocker.patch("fleetroll.smart_gather_runtime.curses.init_pair")
+    mocker.patch("fleetroll.smart_gather_runtime.curses.color_pair", return_value=0)
+    run_watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy())
+    init_pair.assert_any_call(1, curses.COLOR_BLACK, curses.COLOR_CYAN)
+
+
 def test_headless_watcher_prints_event_lines(tmp_path, monkeypatch, mocker, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     mocker.patch.object(Watcher, "run", lambda watcher: watcher.emit("linux host ok attempted=1"))

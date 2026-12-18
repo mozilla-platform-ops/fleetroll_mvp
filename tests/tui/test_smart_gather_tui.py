@@ -20,7 +20,10 @@ def test_starts_paused_with_dashboard_and_colored_status(tmp_path):
         session.wait_for("PAUSED", timeout=10)
         session.wait_for("linux", timeout=10)
         session.wait_for("Space resume", timeout=10)
-        assert "github" in session.capture()
+        display = session.capture()
+        assert "github" in display
+        assert "SMART GATHER  |  PAUSED" in display.splitlines()[0]
+        assert "linux" not in display.splitlines()[0]
         assert "\x1b[" in session.capture(with_escapes=True)
         assert not (tmp_path / ".fleetroll" / "fleetroll.db").exists()
         session.send_keys("q")
