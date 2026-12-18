@@ -88,6 +88,7 @@ class Watcher:
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.events: deque[str] = deque(maxlen=1000)
+        self.event_sequence = 0
         self.status = "Starting smart gather"
         self.paused = start_paused
         self.active_scan = False
@@ -185,6 +186,7 @@ class Watcher:
     def emit(self, line: str) -> None:
         with self.lock:
             self.events.append(line)
+            self.event_sequence += 1
         if self.print_events:
             print(line, flush=True)
 
@@ -462,17 +464,27 @@ def run_watcher(
             screen.timeout(200)
             bar_attr = curses.A_REVERSE
             paused_attr = curses.A_REVERSE | curses.A_BOLD
+            logo_attr = curses.A_BOLD
+            accent_attr = curses.A_BOLD
             cell_attrs = {}
             with contextlib.suppress(curses.error):
                 if curses.has_colors():
                     curses.start_color()
+                    background = curses.COLOR_BLACK
+                    with contextlib.suppress(curses.error):
+                        curses.use_default_colors()
+                        background = -1
                     curses.init_pair(1, curses.COLOR_BLACK, curses.COLOR_CYAN)
-                    curses.init_pair(2, curses.COLOR_RED, curses.COLOR_BLACK)
-                    curses.init_pair(3, curses.COLOR_YELLOW, curses.COLOR_BLACK)
-                    curses.init_pair(4, curses.COLOR_GREEN, curses.COLOR_BLACK)
+                    curses.init_pair(2, curses.COLOR_RED, background)
+                    curses.init_pair(3, curses.COLOR_YELLOW, background)
+                    curses.init_pair(4, curses.COLOR_GREEN, background)
                     curses.init_pair(5, curses.COLOR_BLACK, curses.COLOR_YELLOW)
+                    curses.init_pair(6, curses.COLOR_MAGENTA, background)
+                    curses.init_pair(7, curses.COLOR_CYAN, background)
                     bar_attr = curses.color_pair(1) | curses.A_BOLD
                     paused_attr = curses.color_pair(5) | curses.A_BOLD
+                    logo_attr = curses.color_pair(6) | curses.A_BOLD
+                    accent_attr = curses.color_pair(7) | curses.A_BOLD
                     cell_attrs = {
                         "failed": curses.color_pair(2) | curses.A_BOLD,
                         "active": curses.color_pair(3) | curses.A_BOLD,
@@ -487,6 +499,7 @@ def run_watcher(
                 while True:
                     with watcher.lock:
                         events = list(watcher.events)
+                        event_sequence = watcher.event_sequence
                         paused, active, rows = (
                             watcher.paused,
                             watcher.active_scan,
@@ -494,6 +507,7 @@ def run_watcher(
                         )
                         target = watcher.active_target
                         failure = watcher.failure
+                    view.sync_events(event_sequence, len(events))
                     if target:
                         updated = []
                         for row in rows:
@@ -506,8 +520,8 @@ def run_watcher(
                         rows = updated
                     now = datetime.now(UTC)
                     height, width = screen.getmaxyx()
-                    del height
-                    lines = dashboard_lines(rows, max(0, width - 1), now) if rows else []
+                    content_width = width - 5 if height >= 9 and width - 1 >= 36 else width - 1
+                    lines = dashboard_lines(rows, max(0, content_width), now) if rows else []
                     view.dashboard_scroll = min(view.dashboard_scroll, max(0, len(lines) - 1))
                     draw_screen(
                         screen,
@@ -527,6 +541,8 @@ def run_watcher(
                         bar_attr=paused_attr if paused and not failure else bar_attr,
                         dashboard_rows=rows,
                         cell_attrs=cell_attrs,
+                        logo_attr=logo_attr,
+                        accent_attr=accent_attr,
                     )
                     key = screen.getch()
                     if key == ord(" "):
@@ -538,6 +554,7 @@ def run_watcher(
                         down=curses.KEY_DOWN,
                         end=curses.KEY_END,
                         event_count=len(events),
+                        dashboard_count=len(lines),
                     ):
                         break
             finally:

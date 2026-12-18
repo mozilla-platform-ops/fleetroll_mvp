@@ -14,12 +14,14 @@ from fleetroll.smart_gather import (
     schedule_host,
 )
 from fleetroll.smart_gather_tui import (
+    LOGO,
     DashboardCell,
     DashboardRow,
     ViewState,
     _age,
     dashboard_lines,
     draw_screen,
+    framed_lines,
     screen_lines,
     watcher_header,
 )
@@ -233,6 +235,51 @@ def test_view_state_scrolls_without_changing_fixed_lines():
     assert not view.key(ord("q"), up=1000, down=1001, end=1002, event_count=3)
 
 
+def test_tab_changes_focused_pane_and_end_follows_events():
+    view = ViewState()
+    assert view.key(ord("\t"), up=1000, down=1001, end=1002, event_count=5, dashboard_count=4)
+    assert view.focus == "dashboard"
+    assert view.key(1001, up=1000, down=1001, end=1002, event_count=5, dashboard_count=4)
+    assert view.dashboard_scroll == 1
+    assert view.scroll == 0
+    assert view.key(1002, up=1000, down=1001, end=1002, event_count=5, dashboard_count=4)
+    assert view.focus == "events"
+    assert view.scroll == 0
+
+
+def test_scrolled_events_stay_anchored_until_follow_resumes():
+    view = ViewState()
+    view.sync_events(10, 10)
+    view.scroll = 3
+    view.sync_events(12, 12)
+    assert view.scroll == 5
+    assert view.key(1002, up=1000, down=1001, end=1002, event_count=12)
+    view.sync_events(13, 13)
+    assert view.scroll == 0
+
+
+def test_bordered_panes_use_remaining_height_for_events_and_logo():
+    dashboard = ["POPULATION  HOST", "linux       ok", "mac         ok"]
+    events = [f"event {number}" for number in range(30)]
+    view = ViewState()
+    small, _, _, logo_count = framed_lines("PAUSED", events, 12, 80, view, dashboard, True)
+    large, _, _, large_logo_count = framed_lines("PAUSED", events, 24, 80, view, dashboard, True)
+    assert len(small) == 12
+    assert len(large) == 24
+    assert all(len(line) <= 80 for line in large)
+    assert any("Smart Gather" in line and line.startswith("┌") for line in large)
+    assert any("Events" in line and line.startswith("┌") for line in large)
+    assert large_logo_count == len(LOGO)
+    assert logo_count == len(LOGO)
+    assert sum("event " in line for line in large) > sum("event " in line for line in small)
+
+
+def test_tiny_terminal_uses_unframed_fallback():
+    lines, _, _, logo_count = framed_lines("PAUSED", [], 2, 20, ViewState(), [], True)
+    assert lines == ["PAUSED", "Space resume  q quit"]
+    assert logo_count == 0
+
+
 def test_draw_screen_pins_footer_and_clips_to_terminal(mocker):
     screen = mocker.Mock()
     screen.getmaxyx.return_value = (3, 12)
@@ -291,6 +338,29 @@ def test_dashboard_colors_status_cells_without_moving_columns(mocker):
     )
     screen.addstr.assert_any_call(2, 13, "1/2 seen 1 fail", 2)
     screen.addstr.assert_any_call(2, 43, "ok", 4)
+
+
+def test_framed_dashboard_colors_follow_pane_offset(mocker):
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (20, 111)
+    rows = [
+        DashboardRow(
+            "linux", DashboardCell("1/2 seen 1 fail", severity="partial"), DashboardCell("ok")
+        )
+    ]
+    lines = dashboard_lines(rows, 106, NOW)
+    draw_screen(
+        screen,
+        "RUNNING",
+        [],
+        ViewState(),
+        dashboard=lines,
+        paused=False,
+        dashboard_rows=rows,
+        cell_attrs={"partial": 3, "ok": 4},
+    )
+    screen.addstr.assert_any_call(5, 15, "1/2 seen 1 fail", 3)
+    screen.addstr.assert_any_call(5, 51, "ok", 4)
 
 
 @pytest.mark.parametrize(

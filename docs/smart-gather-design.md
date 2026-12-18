@@ -42,10 +42,11 @@ next due times. Interruptions and partial batches leave unattempted hosts due.
 
 ## Operator output
 
-In a terminal, the running watcher uses a fixed status line at the top, a scrolling event log
-in the middle, and a fixed key and command help line at the bottom. The top line
-shows watcher health and a compact coverage and failure summary; the bottom line
-shows the available keys. Scrolling the log must not move either fixed line.
+In a terminal, the watcher uses a fixed status line, a bordered dashboard with a
+two-line logo when space permits, a bordered scrolling event pane, and a fixed
+key-help line. The event pane fills the remaining space. Tab changes the focused
+pane; arrow keys scroll it and End returns to following events. The logo and
+frames fall back to a compact display on small terminals.
 Without a terminal on either standard input or output, it prints event lines
 instead of starting curses.
 
