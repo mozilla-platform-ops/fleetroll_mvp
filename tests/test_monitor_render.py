@@ -1650,7 +1650,7 @@ def test_header_shows_source_coverage_and_preserves_warning_when_narrow() -> Non
         },
     )
     assert any(
-        text == " [freshness: host 70% tc no data]" and attr == 99 for _, _, text, attr in calls
+        text == ", fresh={host=70%, tc=no data}" and attr == 99 for _, _, text, attr in calls
     )
 
 
@@ -1675,7 +1675,7 @@ def test_header_freshness_color_matches_source_status(width, host_status, host_p
     )
     host = "no data" if host_status == "no_data" else f"{host_pct:g}%"
     assert any(
-        text == f" [freshness: host {host} tc 92%]" and attr == expected_attr
+        text == f", fresh={{host={host}, tc=92%}}" and attr == expected_attr
         for _, _, text, attr in calls
     )
 

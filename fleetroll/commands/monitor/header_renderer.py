@@ -23,8 +23,8 @@ def _split_stale_suffix(text: str) -> tuple[str, str]:
     """Split off _STALE_SUFFIX from text end. Returns (main, stale_text)."""
     if text.endswith(_STALE_SUFFIX):
         return text[: -len(_STALE_SUFFIX)], _STALE_SUFFIX
-    pos = text.rfind(" [freshness: ")
-    if pos >= 0 and text.endswith("]"):
+    pos = text.rfind(", fresh={")
+    if pos >= 0 and text.endswith("}"):
         return text[:pos], text[pos:]
     return text, ""
 
@@ -311,12 +311,12 @@ class HeaderRenderer:
         freshness_attr = self.colors.attrs.stale_attr
         if freshness is not None:
             parts = [
-                f"{name} no data"
+                f"{name}=no data"
                 if result["status"] == "no_data"
-                else f"{name} {result['fresh_pct']:g}%"
+                else f"{name}={result['fresh_pct']:g}%"
                 for name, result in freshness.items()
             ]
-            right += f" [freshness: {' '.join(parts)}]"
+            right += f", fresh={{{', '.join(parts)}}}"
             statuses = {result["status"] for result in freshness.values()}
             if "no_data" in statuses:
                 freshness_attr = self.colors.attrs.stale_attr
