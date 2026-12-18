@@ -11,7 +11,12 @@ if TYPE_CHECKING:
     from .viewport import HorizontalViewport
 
 from .data import age_seconds, build_row_values, parse_duration, resolve_last_ok_ts, strip_fqdn
-from .formatting import override_cell_parts, render_row_cells, vault_cell_parts
+from .formatting import (
+    expand_override_worker_type,
+    override_cell_parts,
+    render_row_cells,
+    vault_cell_parts,
+)
 
 
 class RowRenderer:
@@ -198,6 +203,7 @@ class RowRenderer:
             override_checksum=render_data.get("override_checksum"),
             vault_checksum=render_data.get("vault_checksum"),
             override_worker_type=render_data.get("override_worker_type", ""),
+            override_worker_type_full=values.get("ovr_wt", ""),
         )
         col = 0
         for col_name, cell in zip(columns, row_cells):
@@ -304,7 +310,13 @@ class RowRenderer:
                     branch, checksum, _marker = override_cell_parts(
                         full_value, checksum=render_data.get("override_checksum")
                     )
-                    wt = render_data.get("override_worker_type", "")
+                    wt = expand_override_worker_type(
+                        full_value,
+                        checksum=render_data.get("override_checksum"),
+                        worker_type=render_data.get("override_worker_type", ""),
+                        full_worker_type=values.get("ovr_wt", ""),
+                        width=len(cell),
+                    )
                     parts = [
                         (branch, marker_attr),
                         (f"wt:{wt}" if wt else "", marker_attr),

@@ -225,6 +225,60 @@ def test_worker_type_suffixes_expand_to_avoid_collisions(tmp_path):
     assert cache.abbreviate_worker_type("linux-other") == "…-other"
 
 
+def test_worker_type_uses_spare_width_from_other_override(override_context):
+    cache, latest = override_context
+    cache.override_cache["second_checksum"] = {
+        "branch": "short",
+        "worker_type_override": "gecko-t-linux-talos-control",
+    }
+    latest["host2"] = {
+        "ok": True,
+        "observed": {"override_present": True, "override_sha256": "second_checksum"},
+    }
+    _, widths = compute_columns_and_widths(
+        hosts=list(latest), latest=latest, sha_cache=cache, max_width=0
+    )
+    cell = format_monitor_row(
+        "host2", latest["host2"], columns=["sha"], widths=widths, sha_cache=cache
+    )
+    assert cell.strip() == "short  wt:gecko-t-linux-talos-control  seco"
+
+    draw = Mock()
+    renderer = RowRenderer(safe_addstr=draw, colors=Mock())
+    data = renderer.compute_row_render_data(
+        "host2",
+        latest=latest,
+        latest_ok={},
+        tc_data={},
+        fqdn_suffix=None,
+        sha_cache=cache,
+        github_refs={},
+    )
+    renderer.draw_host_row(
+        1,
+        render_data=data,
+        columns=["sha"],
+        widths=widths,
+        color_maps={"sha": {data["values"]["sha"]: 777}, "vlt_sha": {}, "role": {}},
+    )
+    assert "".join(call.args[2] for call in draw.call_args_list) == cell
+    assert (
+        next(call.args[3] for call in draw.call_args_list if call.args[2].startswith("wt:")) == 777
+    )
+
+
+def test_worker_type_partially_expands_with_limited_space():
+    raw = "short (test_sha) *wt"
+    cell = render_cell_text(
+        "sha",
+        raw,
+        31,
+        override_worker_type="…-control",
+        override_worker_type_full="gecko-t-linux-talos-control",
+    )
+    assert cell == "short  wt:…-talos-control  test"
+
+
 def test_extreme_collision_keeps_unique_checksum_and_pool_marker(override_context):
     cache, latest = override_context
     shared = "shared_prefix_" * 3

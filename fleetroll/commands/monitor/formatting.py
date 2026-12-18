@@ -72,6 +72,21 @@ def format_override_cell(value: str, *, checksum: str | None = None, worker_type
     )
 
 
+def expand_override_worker_type(
+    value: str, *, checksum: str | None, worker_type: str, full_worker_type: str, width: int
+) -> str:
+    """Use spare cell space to show more of an abbreviated worker type."""
+    if not worker_type.startswith("…-") or not full_worker_type:
+        return worker_type
+    spare = max(
+        width - len(format_override_cell(value, checksum=checksum, worker_type=worker_type)), 0
+    )
+    available = len(worker_type) + spare
+    if len(full_worker_type) <= available:
+        return full_worker_type
+    return "…" + full_worker_type[-(available - 1) :]
+
+
 def vault_cell_parts(value: str, *, checksum: str | None = None) -> tuple[str, str, str]:
     """Return abbreviated checksum and full mnemonic/symlink names."""
     raw_checksum, _, rest = value.partition(" ")
@@ -111,6 +126,7 @@ def render_cell_text(
     override_checksum: str | None = None,
     vault_checksum: str | None = None,
     override_worker_type: str = "",
+    override_worker_type_full: str = "",
 ) -> str:
     """Render a padded cell for a column."""
     if col_name == "uptime" and include_marker:
@@ -118,6 +134,13 @@ def render_cell_text(
     if col_name == "data" and include_marker:
         return clip_cell(format_data_cell(value), width)
     if col_name == "sha" and include_marker:
+        override_worker_type = expand_override_worker_type(
+            value,
+            checksum=override_checksum,
+            worker_type=override_worker_type,
+            full_worker_type=override_worker_type_full,
+            width=width,
+        )
         return clip_cell(
             format_override_cell(
                 value, checksum=override_checksum, worker_type=override_worker_type
@@ -140,6 +163,7 @@ def render_row_cells(
     override_checksum: str | None = None,
     vault_checksum: str | None = None,
     override_worker_type: str = "",
+    override_worker_type_full: str = "",
 ) -> list[str]:
     """Render padded cell strings for a row."""
     return [
@@ -151,6 +175,7 @@ def render_row_cells(
             override_checksum=override_checksum,
             vault_checksum=vault_checksum,
             override_worker_type=override_worker_type,
+            override_worker_type_full=override_worker_type_full,
         )
         for col in columns
     ]
@@ -404,6 +429,7 @@ def format_monitor_row(
             override_checksum=override_checksum,
             vault_checksum=vault_checksum,
             override_worker_type=override_worker_type,
+            override_worker_type_full=wt,
         )
         for col in columns
     ]
