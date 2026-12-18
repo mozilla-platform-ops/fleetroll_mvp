@@ -1,0 +1,258 @@
+"""Scheduling decisions for the smart gather watcher.
+
+The policy is independent of collection and persistence so it can be evaluated
+for a preview without contacting hosts or changing scheduler state.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import Enum
+from pathlib import Path
+
+from .utils import parse_host_list
+
+
+class Priority(Enum):
+    FOCUS = "focus"
+    INFREQUENT = "infrequent"
+
+
+@dataclass(frozen=True)
+class HostSchedule:
+    """The evidence needed to decide when one host should be checked again."""
+
+    priority: Priority
+    last_attempt: datetime | None = None
+    consecutive_failures: int = 0
+    override_present: bool | None = None
+
+
+@dataclass(frozen=True)
+class SchedulePolicy:
+    focus_interval: timedelta = timedelta(minutes=10)
+    override_interval: timedelta = timedelta(minutes=3)
+    infrequent_interval: timedelta = timedelta(days=1)
+    retry_initial: timedelta = timedelta(minutes=10)
+    retry_max: timedelta = timedelta(hours=1)
+
+    def __post_init__(self) -> None:
+        intervals = (
+            self.focus_interval,
+            self.override_interval,
+            self.infrequent_interval,
+            self.retry_initial,
+            self.retry_max,
+        )
+        if any(interval <= timedelta(0) for interval in intervals):
+            raise ValueError("schedule intervals must be positive")
+        if self.retry_max < self.retry_initial:
+            raise ValueError("maximum retry interval must be at least the initial interval")
+
+
+@dataclass(frozen=True)
+class Decision:
+    due_at: datetime
+    reason: str
+
+
+@dataclass(frozen=True)
+class ScanSummary:
+    """One completed population/collector scan for operator-facing logs."""
+
+    finished_at: datetime
+    population: str
+    collector: str
+    attempted: int
+    succeeded: int
+    failed: int
+    unknown: int
+    elapsed: timedelta
+    next_due: datetime | None = None
+    details: str | None = None
+    problem: bool = False
+
+
+def format_scan_summary(summary: ScanSummary) -> str:
+    """Render a single tail-friendly line without embedding multiline errors."""
+    status = (
+        "failed" if summary.failed or summary.problem else "unknown" if summary.unknown else "ok"
+    )
+    line = (
+        f"{summary.finished_at.isoformat()} {summary.population} {summary.collector} "
+        f"{status} attempted={summary.attempted} ok={summary.succeeded} "
+        f"failed={summary.failed} unknown={summary.unknown} "
+        f"elapsed={summary.elapsed.total_seconds():.1f}s"
+    )
+    if summary.next_due is not None:
+        line += f" next={summary.next_due.isoformat()}"
+    if summary.details:
+        line += f" details={' '.join(summary.details.split())}"
+    return line
+
+
+def schedule_host(host: HostSchedule, now: datetime, policy: SchedulePolicy) -> Decision:
+    """Compute the next attempt; an unseen host is immediately due.
+
+    Failure backoff takes precedence over override priority. The infrequent
+    interval also caps retries, so a failed background scan is never postponed
+    beyond its regular cadence.
+    """
+    if host.consecutive_failures < 0:
+        raise ValueError("consecutive failures cannot be negative")
+    if host.last_attempt is None:
+        return Decision(now, "never attempted")
+    if host.consecutive_failures:
+        exponent = min(host.consecutive_failures - 1, 30)
+        interval = min(policy.retry_initial * (2**exponent), policy.retry_max)
+        if host.priority is Priority.INFREQUENT:
+            interval = min(interval, policy.infrequent_interval)
+        return Decision(host.last_attempt + interval, "failure backoff")
+    if host.priority is Priority.INFREQUENT:
+        return Decision(host.last_attempt + policy.infrequent_interval, "infrequent platform")
+    if host.override_present is True:
+        return Decision(host.last_attempt + policy.override_interval, "override present")
+    return Decision(host.last_attempt + policy.focus_interval, "focused platform")
+
+
+def load_inventories(paths: dict[str, Path]) -> dict[str, list[str]]:
+    """Load the complete platform inventories, rejecting ambiguous ownership."""
+    inventories: dict[str, list[str]] = {}
+    owners: dict[str, str] = {}
+    for platform, path in paths.items():
+        hosts = list(dict.fromkeys(parse_host_list(path)))
+        for host in hosts:
+            key = host.casefold()
+            if key in owners and owners[key] != platform:
+                raise ValueError(f"host {host} is listed in both {owners[key]} and {platform}")
+            owners[key] = platform
+        inventories[platform] = hosts
+    return inventories
+
+
+class ScheduleStore:
+    """Persist scheduler state separately from collected evidence.
+
+    Opening a store creates its parent and schema. Preview callers should open
+    an existing database read-only, or treat a missing database as empty.
+    """
+
+    def __init__(self, path: Path, *, read_only: bool = False) -> None:
+        if read_only:
+            # A missing scheduler database is equivalent to an empty one and
+            # must not cause a preview to create a directory or database.
+            if not path.exists():
+                self.conn = None
+                return
+            self.conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(path)
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS host_schedule (
+            host TEXT PRIMARY KEY,
+            last_attempt TEXT,
+            last_success TEXT,
+            failures INTEGER NOT NULL DEFAULT 0,
+            override_present INTEGER
+        )""")
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS source_schedule (
+            population TEXT NOT NULL,
+            source TEXT NOT NULL,
+            last_attempt TEXT NOT NULL,
+            last_success TEXT,
+            failures INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (population, source)
+        )""")
+        self.conn.commit()
+
+    def close(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
+
+    def get(self, host: str, priority: Priority) -> HostSchedule:
+        if self.conn is None:
+            return HostSchedule(priority)
+        row = self.conn.execute(
+            "SELECT last_attempt, failures, override_present FROM host_schedule WHERE host = ?",
+            (host,),
+        ).fetchone()
+        if row is None:
+            return HostSchedule(priority)
+        return HostSchedule(
+            priority,
+            datetime.fromisoformat(row[0]) if row[0] else None,
+            row[1],
+            None if row[2] is None else bool(row[2]),
+        )
+
+    def record(
+        self, host: str, at: datetime, *, succeeded: bool, override_present: bool | None = None
+    ) -> None:
+        """Record one completed attempt; failed attempts retain prior evidence."""
+        if self.conn is None:
+            raise RuntimeError("cannot record in an empty read-only schedule store")
+        timestamp = at.isoformat()
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO host_schedule
+                   (host, last_attempt, last_success, failures, override_present)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(host) DO UPDATE SET
+                     last_attempt = excluded.last_attempt,
+                     last_success = CASE WHEN ? THEN excluded.last_success
+                                         ELSE host_schedule.last_success END,
+                     failures = CASE WHEN ? THEN 0 ELSE host_schedule.failures + 1 END,
+                     override_present = CASE WHEN ? AND excluded.override_present IS NOT NULL
+                                             THEN excluded.override_present
+                                             ELSE host_schedule.override_present END""",
+                (
+                    host,
+                    timestamp,
+                    timestamp if succeeded else None,
+                    0 if succeeded else 1,
+                    int(override_present) if succeeded and override_present is not None else None,
+                    succeeded,
+                    succeeded,
+                    succeeded,
+                ),
+            )
+
+    def get_source(self, population: str, source: str, priority: Priority) -> HostSchedule:
+        """Read a population/source schedule without coupling it to host retries."""
+        if self.conn is None:
+            return HostSchedule(priority)
+        row = self.conn.execute(
+            "SELECT last_attempt, failures FROM source_schedule WHERE population = ? AND source = ?",
+            (population, source),
+        ).fetchone()
+        if row is None:
+            return HostSchedule(priority)
+        return HostSchedule(priority, datetime.fromisoformat(row[0]), row[1])
+
+    def record_source(self, population: str, source: str, at: datetime, *, succeeded: bool) -> None:
+        """Record an independently completed population/source attempt."""
+        if self.conn is None:
+            raise RuntimeError("cannot record in an empty read-only schedule store")
+        timestamp = at.isoformat()
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO source_schedule
+                   (population, source, last_attempt, last_success, failures)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(population, source) DO UPDATE SET
+                     last_attempt = excluded.last_attempt,
+                     last_success = CASE WHEN ? THEN excluded.last_success
+                                         ELSE source_schedule.last_success END,
+                     failures = CASE WHEN ? THEN 0 ELSE source_schedule.failures + 1 END""",
+                (
+                    population,
+                    source,
+                    timestamp,
+                    timestamp if succeeded else None,
+                    0 if succeeded else 1,
+                    succeeded,
+                    succeeded,
+                ),
+            )

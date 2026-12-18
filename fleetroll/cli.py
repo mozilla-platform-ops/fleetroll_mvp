@@ -52,6 +52,7 @@ from .commands import (
     cmd_vault_show,
     cmd_web,
 )
+from .commands.gather_smart import smart_gather
 from .constants import MIN_FRESH_PERCENT
 from .exceptions import CommandFailureError, FleetRollError, UserError
 from .guide import guide
@@ -1487,6 +1488,7 @@ def rollout_compare(ctx: click.Context):
 
 
 _groups = install_hierarchy(cli)
+_groups["gather"].add_command(smart_gather)
 cli.add_command(guide)
 _groups["host"].add_command(host_hold)
 _groups["rollout"].add_command(rollout_compare)

@@ -8,6 +8,7 @@ import sqlite3
 import textwrap
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -36,6 +37,18 @@ if TYPE_CHECKING:
     from ..cli_types import TcFetchArgs
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class TcFetchResult:
+    """Counts from a completed Taskcluster collection."""
+
+    attempted: int
+    collected: int
+    failed: int
+    api_errors: int
+    task_status_errors: int
+    warnings: tuple[str, ...]
 
 
 def build_task_run_cache(
@@ -489,7 +502,9 @@ def match_workers_to_hosts(
     return records
 
 
-def cmd_tc_fetch(args: TcFetchArgs) -> None:
+def cmd_tc_fetch(
+    args: TcFetchArgs, *, fetch_github: bool = True, raise_on_failure: bool = True
+) -> TcFetchResult:
     """Fetch TaskCluster worker data for hosts.
 
     Args:
@@ -859,7 +874,7 @@ def cmd_tc_fetch(args: TcFetchArgs) -> None:
             )
             click.echo(msg)
 
-        if failed:
+        if failed and raise_on_failure:
             if quiet:
                 raise CommandFailureError(rc=2)
             raise FleetRollError(
@@ -869,8 +884,17 @@ def cmd_tc_fetch(args: TcFetchArgs) -> None:
             )
 
         # Also refresh GitHub branch refs (throttled)
-        from ..github import do_github_fetch
+        if fetch_github and not failed:
+            from ..github import do_github_fetch
 
-        do_github_fetch(quiet=quiet)
+            do_github_fetch(quiet=quiet)
+        return TcFetchResult(
+            attempted=len(hosts),
+            collected=worker_records_written,
+            failed=len(failed_hosts),
+            api_errors=api_errors,
+            task_status_errors=task_status_errors,
+            warnings=tuple(resolution_warnings),
+        )
     finally:
         db_conn.close()

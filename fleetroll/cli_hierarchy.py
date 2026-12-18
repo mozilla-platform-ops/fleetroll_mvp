@@ -41,7 +41,7 @@ GROUP_HELP = {
         "Collect host state, Taskcluster data, and GitHub references. "
         "Use 'gather all HOST_OR_FILE' for combined collection. "
         "Legacy 'gather HOST_OR_FILE [OPTIONS]' is also supported. "
-        "The names all, host, tc, and gh are reserved actions; use ./host "
+        "The names all, host, tc, gh, and smart are reserved actions; use ./host "
         "for a file named host, or a FQDN for an ambiguous hostname."
     ),
     "fleet": "Report fleet configuration status.",

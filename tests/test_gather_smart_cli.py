@@ -1,0 +1,173 @@
+"""Smart gather CLI preview coverage."""
+
+from pathlib import Path
+
+from click.testing import CliRunner
+from fleetroll.cli import cli
+from fleetroll.commands.gather_tc import TcFetchResult
+from fleetroll.smart_gather import Priority, SchedulePolicy, ScheduleStore, load_inventories
+from fleetroll.smart_gather_runtime import Watcher, run_watcher
+
+
+def test_preview_reads_inventory_without_creating_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    hosts = tmp_path / "hosts.list"
+    hosts.write_text("host-one.example.com\nhost-two.example.com\n")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "gather",
+            "smart",
+            "--focus",
+            "linux",
+            "--infrequent",
+            "",
+            "--inventory",
+            f"linux={hosts}",
+            "--preview",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "2 hosts; focus" in result.output
+    assert "host-one.example.com" in result.output
+    assert "reason=never attempted" in result.output
+    assert not (tmp_path / ".fleetroll").exists()
+
+
+def test_default_platform_inventories_have_unambiguous_hosts():
+    root = Path(__file__).resolve().parents[1] / "configs" / "host-lists"
+    inventories = load_inventories(
+        {name: root / name / "all.list" for name in ("linux", "mac", "windows")}
+    )
+    assert all(inventories.values())
+
+
+def test_platform_overlap_is_rejected():
+    result = CliRunner().invoke(
+        cli, ["gather", "smart", "--focus", "linux,mac", "--infrequent", "mac", "--preview"]
+    )
+    assert result.exit_code != 0
+    assert "cannot be both" in result.output
+
+
+def test_focus_platform_is_excluded_from_default_infrequent(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    linux = tmp_path / "linux"
+    mac = tmp_path / "mac"
+    linux.write_text("linux.example.com\n")
+    mac.write_text("mac.example.com\n")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "gather",
+            "smart",
+            "--focus",
+            "linux,mac",
+            "--inventory",
+            f"linux={linux}",
+            "--inventory",
+            f"mac={mac}",
+            "--preview",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+
+def test_noninteractive_uses_plain_log_mode(tmp_path, mocker):
+    hosts = tmp_path / "hosts.list"
+    hosts.write_text("host.example.com\n")
+    run = mocker.patch("fleetroll.smart_gather_runtime.run_watcher")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "gather",
+            "smart",
+            "--focus",
+            "linux",
+            "--infrequent",
+            "",
+            "--inventory",
+            f"linux={hosts}",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert run.call_args.kwargs["interactive"] is False
+
+
+def test_host_scan_records_results_and_leaves_missing_hosts_due(tmp_path, monkeypatch, mocker):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    store = ScheduleStore(directory / "schedule.db")
+    watcher = Watcher({"linux": ["a", "b"]}, {"linux"}, SchedulePolicy())
+    mocker.patch(
+        "fleetroll.smart_gather_runtime.cmd_host_audit_batch",
+        return_value={
+            "results": [{"host": "a", "ok": True, "observed": {"override_present": True}}]
+        },
+    )
+    watcher.host_scan(store, "linux", ["a", "b"])
+    assert store.get("a", Priority.FOCUS).override_present is True
+    assert store.get("b", Priority.FOCUS).last_attempt is None
+    assert "attempted=2 ok=1 failed=0 unknown=1" in watcher.events[0]
+    store.close()
+
+
+def test_tc_scan_reports_partial_counts_and_schedules_retry(tmp_path, monkeypatch, mocker):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    store = ScheduleStore(directory / "schedule.db")
+    watcher = Watcher({"linux": ["a", "b"]}, {"linux"}, SchedulePolicy())
+    mocker.patch(
+        "fleetroll.smart_gather_runtime.cmd_tc_fetch",
+        return_value=TcFetchResult(2, 1, 1, 0, 0, ()),
+    )
+    watcher.source_scan(store, "linux", "tc", ["a", "b"])
+    assert "linux tc failed attempted=2 ok=1 failed=1 unknown=0" in watcher.events[0]
+    assert store.get_source("linux", "tc", Priority.FOCUS).consecutive_failures == 1
+    store.close()
+
+
+def test_watcher_schedules_all_sources_without_network(tmp_path, monkeypatch, mocker):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    watcher = Watcher({"linux": ["a"], "mac": ["b"]}, {"linux"}, SchedulePolicy())
+    calls = []
+
+    def host_scan(_store, platform, hosts):
+        calls.append((platform, "host", hosts))
+
+    def source_scan(_store, platform, source, hosts):
+        calls.append((platform, source, hosts))
+        if source == "github":
+            watcher.stop.set()
+
+    mocker.patch.object(watcher, "host_scan", side_effect=host_scan)
+    mocker.patch.object(watcher, "source_scan", side_effect=source_scan)
+    watcher.run()
+    assert calls == [
+        ("linux", "host", ["a"]),
+        ("linux", "tc", ["a"]),
+        ("mac", "host", ["b"]),
+        ("mac", "tc", ["b"]),
+        ("all", "github", []),
+    ]
+
+
+def test_tui_starts_worker_and_quits_cleanly(tmp_path, monkeypatch, mocker):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (4, 80)
+    screen.getch.return_value = ord("q")
+    run = mocker.patch.object(Watcher, "run")
+    mocker.patch("fleetroll.smart_gather_runtime.curses.wrapper", side_effect=lambda fn: fn(screen))
+    run_watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy())
+    run.assert_called_once()
+    assert screen.refresh.called
+
+
+def test_headless_watcher_prints_event_lines(tmp_path, monkeypatch, mocker, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    mocker.patch.object(Watcher, "run", lambda watcher: watcher.emit("linux host ok attempted=1"))
+    run_watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy(), interactive=False)
+    assert capsys.readouterr().out == "linux host ok attempted=1\n"

@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 from click.testing import CliRunner
 from fleetroll.cli import cli
+from fleetroll.cli_types import TcFetchArgs
 from fleetroll.commands import gather_tc
 from fleetroll.db import (
     get_latest_tc_lookup_attempts,
@@ -73,6 +74,29 @@ def worker(identity=IDENTITY, **extra):
         "lastDateActive": NEW_TS,
         **extra,
     }
+
+
+def test_tc_fetch_can_leave_github_to_independent_scheduler(tc_env, db_conn):
+    from fleetroll.github import do_github_fetch
+
+    seed(db_conn, "host.example.com")
+    tc_env.return_value = WorkerFetchResult(workers=[worker()], status_errors=0)
+    gather_tc.cmd_tc_fetch(
+        TcFetchArgs(host="host.example.com", verbose=0, quiet=True), fetch_github=False
+    )
+    do_github_fetch.assert_not_called()
+
+
+def test_tc_fetch_can_return_partial_counts_without_raising(tc_env, db_conn):
+    seed(db_conn, "host.example.com")
+    result = gather_tc.cmd_tc_fetch(
+        TcFetchArgs(host="host.example.com", verbose=0, quiet=True),
+        fetch_github=False,
+        raise_on_failure=False,
+    )
+    assert result.attempted == 1
+    assert result.collected == 0
+    assert result.failed == 1
 
 
 def invoke(hosts, *, tmp_path, quiet=False):

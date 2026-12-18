@@ -1,0 +1,333 @@
+"""Foreground smart gather runtime."""
+
+from __future__ import annotations
+
+import contextlib
+import curses
+import fcntl
+import io
+import threading
+import time
+from collections import deque
+from datetime import UTC, datetime
+from pathlib import Path
+
+from .cli_types import HostAuditArgs, TcFetchArgs
+from .commands.gather_host import cmd_host_audit_batch
+from .commands.gather_tc import cmd_tc_fetch
+from .github import do_github_fetch
+from .smart_gather import (
+    Priority,
+    ScanSummary,
+    SchedulePolicy,
+    ScheduleStore,
+    format_scan_summary,
+    load_inventories,
+    schedule_host,
+)
+from .smart_gather_tui import ViewState, draw_screen
+
+
+class Watcher:
+    """Run bounded collection batches in a worker, with UI updates via a lock."""
+
+    def __init__(
+        self,
+        inventories: dict[str, list[str]],
+        focused: set[str],
+        policy: SchedulePolicy,
+        inventory_paths: dict[str, Path] | None = None,
+        *,
+        print_events: bool = False,
+    ):
+        self.inventories = inventories
+        self.focused = focused
+        self.policy = policy
+        self.inventory_paths = inventory_paths
+        self.print_events = print_events
+        self.failure: str | None = None
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.events: deque[str] = deque(maxlen=1000)
+        self.status = "Starting smart gather"
+        self.directory = Path.home() / ".fleetroll"
+
+    def emit(self, line: str) -> None:
+        with self.lock:
+            self.events.append(line)
+        if self.print_events:
+            print(line, flush=True)
+
+    def details(self, message: str) -> str | None:
+        if not message.strip():
+            return None
+        path = self.directory / "smart-gather-errors.log"
+        with path.open("a", encoding="utf-8") as out:
+            out.write(f"{datetime.now(UTC).isoformat()} {message.strip()}\n")
+        return str(path)
+
+    def host_scan(self, store: ScheduleStore, platform: str, hosts: list[str]) -> None:
+        with self.lock:
+            self.status = f"Scanning {platform} host ({len(hosts)} hosts)"
+        start = datetime.now(UTC)
+        args = HostAuditArgs(
+            host=hosts[0],
+            ssh_option=None,
+            connect_timeout=10,
+            timeout=60,
+            audit_log=None,
+            json=False,
+            no_content=False,
+            workers=10,
+            batch_timeout=600,
+            verbose=False,
+            quiet=True,
+            hosts=hosts,
+        )
+        captured = io.StringIO()
+        results = {}
+        error = ""
+        try:
+            with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+                summary = cmd_host_audit_batch(hosts, args)
+            results = {result["host"]: result for result in summary["results"]}
+        except Exception as exc:
+            error = str(exc)
+        end = datetime.now(UTC)
+        succeeded = failed = unknown = 0
+        for host in hosts:
+            result = results.get(host)
+            if result is None:
+                unknown += 1
+                continue
+            ok = bool(result and result.get("ok"))
+            observed = result.get("observed", {}) if result else {}
+            store.record(host, end, succeeded=ok, override_present=observed.get("override_present"))
+            succeeded += int(ok)
+            failed += int(not ok)
+        # A collector failure before producing results should not turn into a
+        # tight retry loop. This gate does not claim unattempted hosts were tried.
+        store.record_source(platform, "host_batch", end, succeeded=not error and not unknown)
+        failure_details = [
+            f"{host}: {result.get('error') or result.get('stderr') or 'collection failed'}"
+            for host, result in results.items()
+            if not result.get("ok")
+        ]
+        detail = (
+            self.details("\n".join([error, captured.getvalue(), *failure_details]))
+            if failed or unknown
+            else None
+        )
+        priority = Priority.FOCUS if platform in self.focused else Priority.INFREQUENT
+        next_due = min(
+            schedule_host(store.get(host, priority), end, self.policy).due_at for host in hosts
+        )
+        if unknown:
+            next_due = max(
+                next_due,
+                schedule_host(
+                    store.get_source(platform, "host_batch", priority), end, self.policy
+                ).due_at,
+            )
+        self.emit(
+            format_scan_summary(
+                ScanSummary(
+                    end,
+                    platform,
+                    "host",
+                    len(hosts),
+                    succeeded,
+                    failed,
+                    unknown,
+                    end - start,
+                    next_due=next_due,
+                    details=detail,
+                    problem=bool(error),
+                )
+            )
+        )
+
+    def source_scan(
+        self, store: ScheduleStore, population: str, source: str, hosts: list[str]
+    ) -> None:
+        with self.lock:
+            self.status = f"Scanning {population} {source}"
+        start = datetime.now(UTC)
+        output = io.StringIO()
+        error = ""
+        unknown = 0
+        attempted = 1
+        succeeded = 0
+        failed = 0
+        warnings: tuple[str, ...] = ()
+        try:
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                if source == "tc":
+                    tc = cmd_tc_fetch(
+                        TcFetchArgs(host=hosts[0], hosts=hosts, quiet=True, verbose=0),
+                        fetch_github=False,
+                        raise_on_failure=False,
+                    )
+                    attempted, succeeded, failed = tc.attempted, tc.collected, tc.failed
+                    warnings = tc.warnings
+                    if tc.api_errors or tc.task_status_errors:
+                        error = (
+                            f"{tc.api_errors} pool API errors; "
+                            f"{tc.task_status_errors} task status errors"
+                        )
+                else:
+                    result = do_github_fetch(override_delay=True, quiet=True)
+                    error = "; ".join(result.errors)
+                    succeeded = int(not error)
+                    failed = int(bool(error))
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            attempted = len(hosts) if source == "tc" else 1
+            unknown = attempted
+        end = datetime.now(UTC)
+        store.record_source(
+            population, source, end, succeeded=not error and not failed and not unknown
+        )
+        detail = None
+        if error or failed or unknown or warnings:
+            detail = self.details(error + "\n" + "; ".join(warnings) + "\n" + output.getvalue())
+        priority = (
+            Priority.FOCUS
+            if population == "all" or population in self.focused
+            else Priority.INFREQUENT
+        )
+        next_due = schedule_host(
+            store.get_source(population, source, priority), end, self.policy
+        ).due_at
+        self.emit(
+            format_scan_summary(
+                ScanSummary(
+                    end,
+                    population,
+                    source,
+                    attempted,
+                    succeeded,
+                    failed,
+                    unknown,
+                    end - start,
+                    next_due=next_due,
+                    details=detail,
+                    problem=bool(error),
+                )
+            )
+        )
+
+    def run(self) -> None:
+        store = None
+        try:
+            store = ScheduleStore(self.directory / "smart-gather.db")
+            refresh_at = time.monotonic() + 300
+            while not self.stop.is_set():
+                if self.inventory_paths and time.monotonic() >= refresh_at:
+                    try:
+                        self.inventories = load_inventories(self.inventory_paths)
+                    except Exception as exc:
+                        self.emit(
+                            f"{datetime.now(UTC).isoformat()} inventory refresh failed: {exc}"
+                        )
+                    refresh_at = time.monotonic() + 300
+                now = datetime.now(UTC)
+                for platform, hosts in self.inventories.items():
+                    priority = Priority.FOCUS if platform in self.focused else Priority.INFREQUENT
+                    due = [
+                        host
+                        for host in hosts
+                        if schedule_host(store.get(host, priority), now, self.policy).due_at <= now
+                    ]
+                    gate = schedule_host(
+                        store.get_source(platform, "host_batch", priority), now, self.policy
+                    )
+                    batch_ready = gate.reason != "failure backoff" or gate.due_at <= now
+                    if due and batch_ready and not self.stop.is_set():
+                        self.host_scan(store, platform, due[:20])
+                    if (
+                        not self.stop.is_set()
+                        and schedule_host(
+                            store.get_source(platform, "tc", priority), now, self.policy
+                        ).due_at
+                        <= now
+                    ):
+                        self.source_scan(store, platform, "tc", hosts)
+                if (
+                    not self.stop.is_set()
+                    and schedule_host(
+                        store.get_source("all", "github", Priority.FOCUS), now, self.policy
+                    ).due_at
+                    <= now
+                ):
+                    self.source_scan(store, "all", "github", [])
+                pieces = []
+                for platform, hosts in self.inventories.items():
+                    priority = Priority.FOCUS if platform in self.focused else Priority.INFREQUENT
+                    states = [store.get(host, priority) for host in hosts]
+                    unseen = sum(state.last_attempt is None for state in states)
+                    failures = sum(state.consecutive_failures > 0 for state in states)
+                    pieces.append(f"{platform} {len(hosts)} unattempted={unseen} failed={failures}")
+                with self.lock:
+                    self.status = " | ".join(pieces)
+                self.stop.wait(1)
+        except Exception as exc:
+            self.failure = str(exc) or type(exc).__name__
+            with self.lock:
+                self.status = f"Watcher stopped: {self.failure}"
+            self.emit(f"{datetime.now(UTC).isoformat()} watcher failed: {self.failure}")
+        finally:
+            if store is not None:
+                store.close()
+
+
+def run_watcher(
+    inventories: dict[str, list[str]],
+    focused: set[str],
+    policy: SchedulePolicy,
+    inventory_paths: dict[str, Path] | None = None,
+    *,
+    interactive: bool = True,
+) -> None:
+    """Run the watcher and its curses interface until the operator quits."""
+    watcher = Watcher(inventories, focused, policy, inventory_paths, print_events=not interactive)
+    watcher.directory.mkdir(parents=True, exist_ok=True)
+    lock_path = watcher.directory / "smart-gather.lock"
+    with lock_path.open("a") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("another smart gather watcher is already running") from exc
+
+        def screen_loop(screen) -> None:
+            screen.timeout(200)
+            worker = threading.Thread(target=watcher.run, daemon=True)
+            worker.start()
+            view = ViewState()
+            try:
+                while True:
+                    with watcher.lock:
+                        status, events = watcher.status, list(watcher.events)
+                    draw_screen(screen, status, events, view)
+                    if not view.key(
+                        screen.getch(),
+                        up=curses.KEY_UP,
+                        down=curses.KEY_DOWN,
+                        end=curses.KEY_END,
+                        event_count=len(events),
+                    ):
+                        break
+            finally:
+                watcher.stop.set()
+                while worker.is_alive():
+                    draw_screen(
+                        screen, "Stopping after current scan...", list(watcher.events), view
+                    )
+                    worker.join(timeout=0.2)
+
+        if interactive:
+            curses.wrapper(screen_loop)
+        else:
+            watcher.run()
+        if watcher.failure:
+            raise RuntimeError(watcher.failure)

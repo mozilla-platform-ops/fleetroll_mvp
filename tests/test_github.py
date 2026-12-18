@@ -461,6 +461,24 @@ class TestDoGithubFetch:
         init_db(db_path)
         return db_path
 
+    @patch("fleetroll.github.fetch_windows_pool_hashes", return_value={})
+    @patch("fleetroll.github.fetch_branch_shas", return_value=[])
+    @patch("fleetroll.github.collect_repo_branches", return_value={("owner", "repo"): {"main"}})
+    def test_result_reports_partial_failures(
+        self, mock_collect, mock_branches, mock_pools, tmp_path
+    ):
+        db_path = self._make_db(tmp_path)
+        with patch("fleetroll.db.get_db_path", return_value=db_path):
+            result = do_github_fetch(quiet=True)
+        assert result.skipped is False
+        assert result.branches_requested == 1
+        assert result.branches_found == 0
+        assert result.pools_found == 0
+        assert len(result.errors) == 2
+        mock_collect.assert_called_once()
+        mock_branches.assert_called_once()
+        mock_pools.assert_called_once()
+
     def _insert_recent_ref(self, db_path):
         """Insert a ref with the current timestamp to trigger throttle."""
         from fleetroll.db import get_connection, insert_github_ref

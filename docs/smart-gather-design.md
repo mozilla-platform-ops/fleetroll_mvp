@@ -1,0 +1,60 @@
+# Smart gather watcher
+
+Tracking: mvp-zpnm. This document describes the smart gather design and its
+operational goals.
+
+## Interface and scope
+
+`fr gather smart --focus linux --infrequent mac,windows` runs a foreground
+watcher TUI for the selected platform inventories. `--preview` reports resolved
+inventory paths, coverage, scheduling decisions and next attempts without
+network requests or scheduler mutations. Intervals and platform inventory paths
+should be configurable; missing or empty inventories must be reported explicitly.
+No generic rules engine or background service is planned for the first version.
+
+Every inventory member, including an unknown host, receives an initial attempt.
+Spread background work and bound concurrency to avoid startup bursts. Reload
+inventories during operation so added hosts eventually receive an attempt.
+Avoid overlapping watcher instances against the same scheduler state.
+
+## Scheduling
+
+Host scheduling starts with the pure policy in `fleetroll/smart_gather.py`:
+focused hosts use ten minutes, focused hosts with a known override use three
+minutes, and infrequent platforms use one day. Repeated failures back off from
+ten minutes to a maximum of one hour, and never beyond the infrequent interval.
+Unknown evidence does not imply either an absent override or an offline host.
+Preserve the last known override separately from the result of the latest
+attempt. Host batches contain at most 20 hosts and use at most 10 SSH workers;
+additional jitter is not yet implemented.
+
+Host, Taskcluster and GitHub schedules and failure state must be independent.
+Taskcluster continues when host collection fails; a newly discovered host
+may lack the identity needed for a useful lookup. GitHub collection deduplicates
+repositories and branches and includes Windows pool data. Both collectors
+return structured results so partial failures remain visible and are retried.
+
+Persist attempts, successes and failure counts with atomic updates and restart
+recovery; calculate next due times from that state. Manual commands run
+independently, but their observations do not currently advance the watcher's
+schedule. The status line reports unattempted and failing hosts; preview shows
+next due times. Interruptions and partial batches leave unattempted hosts due.
+
+## Operator output
+
+In a terminal, the running watcher uses a fixed status line at the top, a scrolling event log
+in the middle, and a fixed key and command help line at the bottom. The top line
+shows watcher health and a compact coverage and failure summary; the bottom line
+shows the available keys. Scrolling the log must not move either fixed line.
+Without a terminal on either standard input or output, it prints event lines
+instead of starting curses.
+
+The event log has one timestamped summary line per completed scan population
+and collection type. Include the platform, collector, attempted and successful
+counts, failure or unknown counts, elapsed time, and the next scheduled attempt
+where available. A partial or failed scan must be distinguishable from success.
+Suppress collectors' per-host and multiline output in this mode; preserve
+actionable error details in a separate inspectable record and refer to it from
+the summary. Preview may show per-host decisions and reasons. Avoid printing idle
+polling messages. Handle terminal resizing and small windows without hiding
+failures or corrupting the display.

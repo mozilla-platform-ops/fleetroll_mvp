@@ -1,0 +1,166 @@
+"""Tests of smart gather scheduling decisions."""
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fleetroll.smart_gather import (
+    HostSchedule,
+    Priority,
+    ScanSummary,
+    SchedulePolicy,
+    ScheduleStore,
+    format_scan_summary,
+    load_inventories,
+    schedule_host,
+)
+from fleetroll.smart_gather_tui import ViewState, draw_screen, screen_lines
+
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
+POLICY = SchedulePolicy()
+
+
+def test_unseen_hosts_are_due_for_both_priorities():
+    for priority in Priority:
+        decision = schedule_host(HostSchedule(priority), NOW, POLICY)
+        assert decision.due_at == NOW
+        assert decision.reason == "never attempted"
+
+
+@pytest.mark.parametrize(
+    ("priority", "override", "interval"),
+    [
+        (Priority.FOCUS, True, timedelta(minutes=3)),
+        (Priority.FOCUS, False, timedelta(minutes=10)),
+        (Priority.FOCUS, None, timedelta(minutes=10)),
+        (Priority.INFREQUENT, True, timedelta(days=1)),
+    ],
+)
+def test_successful_hosts_follow_platform_and_override_policy(priority, override, interval):
+    host = HostSchedule(priority, last_attempt=NOW, override_present=override)
+    assert schedule_host(host, NOW, POLICY).due_at == NOW + interval
+
+
+@pytest.mark.parametrize(("failures", "minutes"), [(1, 10), (2, 20), (3, 40), (100, 60)])
+def test_failures_back_off_even_with_override(failures, minutes):
+    host = HostSchedule(Priority.FOCUS, NOW, failures, True)
+    decision = schedule_host(host, NOW, POLICY)
+    assert decision.due_at == NOW + timedelta(minutes=minutes)
+    assert decision.reason == "failure backoff"
+
+
+def test_background_retry_does_not_exceed_normal_interval():
+    policy = SchedulePolicy(infrequent_interval=timedelta(minutes=15))
+    host = HostSchedule(Priority.INFREQUENT, NOW, 3)
+    assert schedule_host(host, NOW, policy).due_at == NOW + timedelta(minutes=15)
+
+
+def test_invalid_policy_rejected():
+    with pytest.raises(ValueError, match="intervals must be positive"):
+        SchedulePolicy(focus_interval=timedelta(0))
+    with pytest.raises(ValueError, match="maximum retry interval"):
+        SchedulePolicy(retry_max=timedelta(minutes=1))
+
+
+def test_scan_summary_is_one_line_and_includes_failure_counts():
+    summary = ScanSummary(
+        finished_at=NOW,
+        population="linux",
+        collector="host",
+        attempted=5,
+        succeeded=3,
+        failed=1,
+        unknown=1,
+        elapsed=timedelta(seconds=2),
+        next_due=NOW + timedelta(minutes=10),
+        details="inspect\n/path/to/log",
+    )
+    line = format_scan_summary(summary)
+    assert "\n" not in line
+    assert "linux host failed attempted=5 ok=3 failed=1 unknown=1" in line
+    assert "details=inspect /path/to/log" in line
+    assert "next=2026-01-01T00:10:00+00:00" in line
+
+
+def test_store_survives_restart_and_preserves_override_on_failure(tmp_path):
+    path = tmp_path / "schedules.db"
+    store = ScheduleStore(path)
+    store.record("host", NOW, succeeded=True, override_present=True)
+    store.record("host", NOW + timedelta(minutes=3), succeeded=False)
+    store.close()
+    store = ScheduleStore(path)
+    state = store.get("host", Priority.FOCUS)
+    assert state.override_present is True
+    assert state.consecutive_failures == 1
+    assert state.last_attempt == NOW + timedelta(minutes=3)
+    store.record("host", NOW + timedelta(minutes=13), succeeded=True, override_present=False)
+    state = store.get("host", Priority.FOCUS)
+    assert state.override_present is False
+    assert state.consecutive_failures == 0
+    store.close()
+
+
+def test_read_only_store_does_not_create_missing_database(tmp_path):
+    path = tmp_path / "missing" / "schedule.db"
+    store = ScheduleStore(path, read_only=True)
+    assert store.get("unknown", Priority.FOCUS).last_attempt is None
+    store.close()
+    assert not path.parent.exists()
+
+
+def test_source_schedules_are_independent_of_one_another_and_hosts(tmp_path):
+    path = tmp_path / "schedule.db"
+    store = ScheduleStore(path)
+    store.record("host", NOW, succeeded=False)
+    store.record_source("linux", "tc", NOW, succeeded=True)
+    store.record_source("all", "github", NOW, succeeded=False)
+    store.close()
+    store = ScheduleStore(path, read_only=True)
+    assert store.get("host", Priority.FOCUS).consecutive_failures == 1
+    assert store.get_source("linux", "tc", Priority.FOCUS).consecutive_failures == 0
+    assert store.get_source("all", "github", Priority.FOCUS).consecutive_failures == 1
+    assert store.get_source("mac", "tc", Priority.INFREQUENT).last_attempt is None
+    store.close()
+
+
+def test_load_inventory_includes_unknown_hosts_and_rejects_cross_platform_duplicates(tmp_path):
+    linux = tmp_path / "linux.list"
+    mac = tmp_path / "mac.list"
+    linux.write_text("# fqdn: example.com\nfirst\nsecond\nfirst\n")
+    mac.write_text("mac.example.com\n")
+    assert load_inventories({"linux": linux, "mac": mac}) == {
+        "linux": ["first.example.com", "second.example.com"],
+        "mac": ["mac.example.com"],
+    }
+    mac.write_text("first.example.com\n")
+    with pytest.raises(ValueError, match="listed in both"):
+        load_inventories({"linux": linux, "mac": mac})
+
+
+def test_fixed_status_and_help_surround_scrolling_events():
+    lines = screen_lines("watching", ["one", "two", "three", "four"], 4, 80, scroll=1)
+    assert lines == ["watching", "two", "three", "q quit  ↑/↓ scroll  End latest"]
+    assert screen_lines("watching", ["event"], 1, 80) == ["watching"]
+    assert screen_lines("watching", ["event"], 2, 80) == [
+        "watching",
+        "q quit  ↑/↓ scroll  End latest",
+    ]
+
+
+def test_view_state_scrolls_without_changing_fixed_lines():
+    view = ViewState()
+    assert view.key(ord("k"), up=1000, down=1001, end=1002, event_count=3)
+    assert view.scroll == 1
+    assert view.key(1002, up=1000, down=1001, end=1002, event_count=3)
+    assert view.scroll == 0
+    assert not view.key(ord("q"), up=1000, down=1001, end=1002, event_count=3)
+
+
+def test_draw_screen_pins_footer_and_clips_to_terminal(mocker):
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (3, 12)
+    draw_screen(screen, "watching", ["old", "new"], ViewState())
+    assert [call.args for call in screen.addstr.call_args_list] == [
+        (0, 0, "watching"),
+        (1, 0, "new"),
+        (2, 0, "q quit  ↑/↓"),
+    ]

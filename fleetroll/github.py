@@ -6,6 +6,7 @@ import base64
 import logging
 import re
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 
 import requests
@@ -23,6 +24,17 @@ from .utils import utc_now_iso
 logger = logging.getLogger(__name__)
 
 GITHUB_FETCH_INTERVAL_S = 3600  # 1 hour
+
+
+@dataclass(frozen=True)
+class GithubFetchResult:
+    """Outcome of a GitHub refresh, including partial failures."""
+
+    skipped: bool
+    branches_requested: int = 0
+    branches_found: int = 0
+    pools_found: int = 0
+    errors: tuple[str, ...] = ()
 
 
 def _github_headers(token: str | None = None) -> dict[str, str]:
@@ -242,7 +254,7 @@ def should_fetch(db_conn: sqlite3.Connection) -> bool:
         return True
 
 
-def do_github_fetch(*, override_delay: bool = False, quiet: bool = False) -> None:
+def do_github_fetch(*, override_delay: bool = False, quiet: bool = False) -> GithubFetchResult:
     """Fetch GitHub branch refs and write to SQLite database.
 
     Args:
@@ -286,7 +298,7 @@ def do_github_fetch(*, override_delay: bool = False, quiet: bool = False) -> Non
                         f"GitHub refs recently fetched ({remaining_mins}m ago), "
                         f"skipping (use --override-delay to force)"
                     )
-            return
+            return GithubFetchResult(skipped=True)
 
         # Collect repos and branches from overrides
         if not quiet:
@@ -359,6 +371,8 @@ def do_github_fetch(*, override_delay: bool = False, quiet: bool = False) -> Non
                 }
                 insert_windows_pool(db_conn, record)
                 pools_written += 1
+        else:
+            errors.append("No Windows pool data returned")
         if not quiet:
             if pool_hashes:
                 click.echo(f" {pools_written} pool(s) found")
@@ -390,5 +404,12 @@ def do_github_fetch(*, override_delay: bool = False, quiet: bool = False) -> Non
                     click.echo(f"  - {error}")
                 if len(errors) > 5:
                     click.echo(f"  ... and {len(errors) - 5} more")
+        return GithubFetchResult(
+            skipped=False,
+            branches_requested=total_branches_requested,
+            branches_found=branches_found,
+            pools_found=pools_written,
+            errors=tuple(errors),
+        )
     finally:
         db_conn.close()

@@ -246,6 +246,24 @@ it does not discover unobserved hosts or establish freshness. The tmux launcher
 collects override-selected Linux hosts every three minutes and the whole Linux
 baseline every ten minutes. See [gather selection](docs/monitor-filter-sort.md#gather-matching-hosts).
 
+For a continuous adaptive watcher, run:
+
+```bash
+uv run fr gather smart --focus linux --infrequent mac,windows
+```
+
+The terminal interface keeps status and keys fixed around a scrolling event log.
+Press `q` to stop after the current scan, use the arrow keys or `j`/`k` to
+scroll, and press End to return to the latest event. The watcher attempts every
+host in each selected platform inventory, schedules Taskcluster and GitHub
+separately, and persists its schedule under `~/.fleetroll`. Failed hosts back
+off and remain eligible for retry. Add `--preview` to inspect the inventories
+and next decisions without collecting or creating scheduler state. Change the
+background interval with `--infrequent-every 3d`, or replace an inventory with
+`--inventory linux=/path/to/hosts.list`. When standard input or output is not a
+terminal, the watcher automatically prints one line per scan instead of using
+the TUI; stop it with Ctrl-C or your process supervisor.
+
 #### TaskCluster data
 
 ```bash
