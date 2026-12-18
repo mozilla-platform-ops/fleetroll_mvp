@@ -257,6 +257,7 @@ def test_status_bars_use_dark_text_on_light_background(tmp_path, monkeypatch, mo
     mocker.patch("fleetroll.smart_gather_runtime.curses.color_pair", return_value=0)
     run_watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy())
     init_pair.assert_any_call(1, curses.COLOR_BLACK, curses.COLOR_CYAN)
+    init_pair.assert_any_call(5, curses.COLOR_BLACK, curses.COLOR_YELLOW)
 
 
 def test_headless_watcher_prints_event_lines(tmp_path, monkeypatch, mocker, capsys):
@@ -310,6 +311,10 @@ def test_pause_during_scan_blocks_next_scan(tmp_path, monkeypatch):
         thread.join(timeout=3)
     assert not watcher.active_scan
     assert not watcher.run_scan(lambda: None)
+    assert "pause requested; current scan finishing" in watcher.events[0]
+    assert "watcher paused" in watcher.events[1]
+    watcher.toggle_pause()
+    assert "watcher resumed" in watcher.events[2]
 
 
 def test_dashboard_uses_persisted_host_and_source_results(tmp_path, monkeypatch):

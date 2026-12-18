@@ -21,6 +21,7 @@ from fleetroll.smart_gather_tui import (
     dashboard_lines,
     draw_screen,
     screen_lines,
+    watcher_header,
 )
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -107,6 +108,33 @@ def test_recent_last_age_is_stable_but_next_keeps_seconds():
     assert _age(NOW - timedelta(seconds=59), NOW) == "<1m"
     assert _age(NOW - timedelta(seconds=60), NOW) == "1m"
     assert _age(NOW + timedelta(seconds=20), NOW, future=True) == "20s"
+
+
+def test_header_shows_running_activity_and_next_due_without_spinning_when_paused():
+    rows = [DashboardRow("linux", DashboardCell("ok", next=NOW + timedelta(minutes=3)))]
+    paused = watcher_header(
+        NOW, rows, paused=True, active=False, target=None, failure=None, frame=0
+    )
+    assert "|| PAUSED" in paused
+    assert (
+        watcher_header(NOW, rows, paused=True, active=False, target=None, failure=None, frame=1)
+        == paused
+    )
+    running = watcher_header(
+        NOW, rows, paused=False, active=False, target=None, failure=None, frame=1
+    )
+    assert "RUNNING" in running
+    assert "next scan 3m" in running
+    assert "next evaluation ~1s" in running
+    scanning = watcher_header(
+        NOW, rows, paused=False, active=True, target=("linux", "host"), failure=None, frame=0
+    )
+    assert "scanning linux host" in scanning
+    stopped = watcher_header(
+        NOW, rows, paused=False, active=False, target=None, failure="db error", frame=0
+    )
+    assert "STOPPED" in stopped
+    assert "RUNNING" not in stopped
 
 
 def test_store_survives_restart_and_preserves_override_on_failure(tmp_path):
@@ -263,3 +291,36 @@ def test_dashboard_colors_status_cells_without_moving_columns(mocker):
     )
     screen.addstr.assert_any_call(2, 13, "1/2 seen 1 fail", 2)
     screen.addstr.assert_any_call(2, 43, "ok", 4)
+
+
+@pytest.mark.parametrize(
+    ("screen_width", "host_col", "host_width", "tc_col", "tc_width"),
+    [(61, 10, 16, 32, 8), (81, 13, 22, 43, 18), (111, 13, 22, 49, 18)],
+)
+def test_dashboard_colors_full_visible_label_without_crossing_columns(
+    mocker, screen_width, host_col, host_width, tc_col, tc_width
+):
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (6, screen_width)
+    host_label = "73/280 seen 27 failXXX"
+    tc_label = "partial-status-long"
+    rows = [
+        DashboardRow(
+            "linux",
+            DashboardCell(host_label, severity="partial"),
+            DashboardCell(tc_label, severity="partial"),
+        )
+    ]
+    lines = dashboard_lines(rows, screen_width - 1, NOW)
+    draw_screen(
+        screen,
+        "RUNNING",
+        [],
+        ViewState(),
+        dashboard=lines,
+        paused=False,
+        dashboard_rows=rows,
+        cell_attrs={"partial": 3},
+    )
+    screen.addstr.assert_any_call(2, host_col, host_label[:host_width], 3)
+    screen.addstr.assert_any_call(2, tc_col, tc_label[:tc_width], 3)

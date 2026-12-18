@@ -39,6 +39,38 @@ def _age(value: datetime | None, now: datetime, *, future: bool = False) -> str:
     return f"{seconds // 86400}d"
 
 
+def watcher_header(
+    now: datetime,
+    rows: Sequence[DashboardRow],
+    *,
+    paused: bool,
+    active: bool,
+    target: tuple[str, str] | None,
+    failure: str | None,
+    frame: int,
+) -> str:
+    """Describe the actual watcher state without animating a paused watcher."""
+    title = " ✦ SMART GATHER  |  "
+    if failure:
+        return f"{title}STOPPED · {failure}"
+    if paused:
+        return f"{title}|| PAUSING · current scan finishing" if active else f"{title}|| PAUSED"
+    spinner = "|/-\\"[frame % 4]
+    if active:
+        name = (
+            target[0]
+            if target and target[0] == target[1]
+            else " ".join(target)
+            if target
+            else "scan"
+        )
+        return f"{title}{spinner} RUNNING · scanning {name}"
+    due = [cell.next for row in rows for cell in (row.host, row.tc) if cell and cell.next]
+    if not due:
+        return f"{title}{spinner} RUNNING · evaluating schedule"
+    return f"{title}{spinner} RUNNING · next scan {_age(min(due), now, future=True)} · next evaluation ~1s"
+
+
 def dashboard_lines(rows: Sequence[DashboardRow], width: int, now: datetime) -> list[str]:
     """Render population rows, adding last-attempt ages on wide terminals."""
     wide = width >= 94
@@ -178,7 +210,12 @@ def draw_screen(
             row = 1 + index - view.dashboard_scroll
             if not 1 <= row < min(height - 1, 1 + len(dashboard) - view.dashboard_scroll):
                 continue
-            for col, cell in ((host_col, item.host), (tc_col, item.tc)):
+            host_width = 16 if text_width < 72 else 22
+            tc_width = 8 if text_width < 72 else 18
+            for col, cell, cell_width in (
+                (host_col, item.host, host_width),
+                (tc_col, item.tc, tc_width),
+            ):
                 if cell is None or col >= text_width:
                     continue
                 label = cell.label.lower()
@@ -196,5 +233,7 @@ def draw_screen(
                 attr = cell_attrs.get(kind)
                 if attr is not None:
                     with suppress(curses_error):
-                        screen.addstr(row, col, cell.label[: min(text_width - col, 16)], attr)
+                        screen.addstr(
+                            row, col, cell.label[: min(text_width - col, cell_width)], attr
+                        )
     screen.refresh()

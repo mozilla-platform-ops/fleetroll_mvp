@@ -50,7 +50,10 @@ Without a terminal on either standard input or output, it prints event lines
 instead of starting curses.
 
 The interactive watcher starts paused. Space resumes or requests a pause; an
-in-flight scan finishes before the pause takes effect. The dashboard shows one
+in-flight scan finishes before the pause takes effect. The paused bar uses a
+distinct color and the event log records pause and resume transitions. While
+running, the bar animates and shows the current scan or the next due scan;
+the idle scheduler waits about a second between checks. The dashboard shows one
 row per platform with host and Taskcluster state and next due times, and a
 separate shared GitHub row. Wide terminals also show the most recent attempt age.
 The host count represents hosts with at least one successful watcher observation,

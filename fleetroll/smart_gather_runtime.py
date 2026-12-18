@@ -28,7 +28,14 @@ from .smart_gather import (
     load_inventories,
     schedule_host,
 )
-from .smart_gather_tui import DashboardCell, DashboardRow, ViewState, dashboard_lines, draw_screen
+from .smart_gather_tui import (
+    DashboardCell,
+    DashboardRow,
+    ViewState,
+    dashboard_lines,
+    draw_screen,
+    watcher_header,
+)
 
 
 @contextlib.contextmanager
@@ -91,6 +98,13 @@ class Watcher:
     def toggle_pause(self) -> None:
         with self.lock:
             self.paused = not self.paused
+            paused, active = self.paused, self.active_scan
+        message = (
+            "pause requested; current scan finishing"
+            if paused and active
+            else ("paused" if paused else "resumed")
+        )
+        self.emit(f"{datetime.now(UTC).isoformat()} watcher {message}")
 
     def run_scan(self, callback, *args) -> bool:
         """Start a scan atomically with respect to the operator's pause key."""
@@ -107,6 +121,9 @@ class Watcher:
             with self.lock:
                 self.active_scan = False
                 self.active_target = None
+                paused = self.paused
+            if paused:
+                self.emit(f"{datetime.now(UTC).isoformat()} watcher paused")
         return True
 
     def update_dashboard(self, store: ScheduleStore, now: datetime) -> None:
@@ -444,6 +461,7 @@ def run_watcher(
         def screen_loop(screen) -> None:
             screen.timeout(200)
             bar_attr = curses.A_REVERSE
+            paused_attr = curses.A_REVERSE | curses.A_BOLD
             cell_attrs = {}
             with contextlib.suppress(curses.error):
                 if curses.has_colors():
@@ -452,7 +470,9 @@ def run_watcher(
                     curses.init_pair(2, curses.COLOR_RED, curses.COLOR_BLACK)
                     curses.init_pair(3, curses.COLOR_YELLOW, curses.COLOR_BLACK)
                     curses.init_pair(4, curses.COLOR_GREEN, curses.COLOR_BLACK)
+                    curses.init_pair(5, curses.COLOR_BLACK, curses.COLOR_YELLOW)
                     bar_attr = curses.color_pair(1) | curses.A_BOLD
+                    paused_attr = curses.color_pair(5) | curses.A_BOLD
                     cell_attrs = {
                         "failed": curses.color_pair(2) | curses.A_BOLD,
                         "active": curses.color_pair(3) | curses.A_BOLD,
@@ -460,6 +480,7 @@ def run_watcher(
                         "ok": curses.color_pair(4),
                     }
             worker = threading.Thread(target=watcher.run, daemon=True)
+            watcher.emit(f"{datetime.now(UTC).isoformat()} watcher paused · Space to resume")
             worker.start()
             view = ViewState()
             try:
@@ -483,29 +504,27 @@ def run_watcher(
                                     row = replace(row, tc=replace(row.tc, label="scanning"))
                             updated.append(row)
                         rows = updated
-                    state = (
-                        "PAUSING · current scan finishing"
-                        if paused and active
-                        else "PAUSED"
-                        if paused
-                        else "RUNNING"
-                    )
-                    if failure:
-                        state = f"STOPPED · {failure}"
+                    now = datetime.now(UTC)
                     height, width = screen.getmaxyx()
                     del height
-                    lines = (
-                        dashboard_lines(rows, max(0, width - 1), datetime.now(UTC)) if rows else []
-                    )
+                    lines = dashboard_lines(rows, max(0, width - 1), now) if rows else []
                     view.dashboard_scroll = min(view.dashboard_scroll, max(0, len(lines) - 1))
                     draw_screen(
                         screen,
-                        f" ✦ SMART GATHER  |  {state}",
+                        watcher_header(
+                            now,
+                            rows,
+                            paused=paused,
+                            active=active,
+                            target=target,
+                            failure=failure,
+                            frame=int(time.monotonic() * 4),
+                        ),
                         events,
                         view,
                         dashboard=lines,
                         paused=paused,
-                        bar_attr=bar_attr,
+                        bar_attr=paused_attr if paused and not failure else bar_attr,
                         dashboard_rows=rows,
                         cell_attrs=cell_attrs,
                     )
