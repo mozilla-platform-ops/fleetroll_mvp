@@ -160,6 +160,7 @@ class HeaderRenderer:
         is_right_side: bool = False,
         start_col: int = 0,
         log_size_warnings: list[str],
+        freshness_attr: int | None = None,
     ) -> None:
         """Render a single header line with appropriate coloring.
 
@@ -170,6 +171,8 @@ class HeaderRenderer:
             start_col: Starting column position (for right-alignment)
             log_size_warnings: List of log size warning strings
         """
+        if freshness_attr is None:
+            freshness_attr = self.colors.attrs.stale_attr
         if is_right_side:
             # Right side: color fqdn=/source= sections
             right_start = "fqdn=" if "fqdn=" in text else "source="
@@ -201,7 +204,7 @@ class HeaderRenderer:
                             )
                             if stale_text:
                                 col += len(main_after)
-                                self.safe_addstr(row, col, stale_text, self.colors.attrs.stale_attr)
+                                self.safe_addstr(row, col, stale_text, freshness_attr)
                         else:
                             self.safe_addstr(row, col, data_part, 0)
                     else:
@@ -217,7 +220,7 @@ class HeaderRenderer:
                     self.safe_addstr(row, col, main_data, self.colors.attrs.header_data_attr)
                     if stale_text:
                         col += len(main_data)
-                        self.safe_addstr(row, col, stale_text, self.colors.attrs.stale_attr)
+                        self.safe_addstr(row, col, stale_text, freshness_attr)
             else:
                 self.safe_addstr(row, start_col, text, 0)
         # Left side: color "fleetroll X.Y.Z" — end at " [" to avoid matching colons in query text
@@ -305,17 +308,22 @@ class HeaderRenderer:
         if header_info.log_size_warnings:
             warnings_text = ", ".join(header_info.log_size_warnings)
             right = f"⚠ Large logs: {warnings_text} (run 'fleetroll maintain') | {right}"
+        freshness_attr = self.colors.attrs.stale_attr
         if freshness is not None:
-            warnings = []
-            for name, result in freshness.items():
-                if result["status"] == "stale":
-                    warnings.append(
-                        f"{name} stale {result['hosts_fresh']}/{header_info.total_hosts}"
-                    )
-                elif result["status"] == "no_data":
-                    warnings.append(f"{name} no data")
-            if warnings:
-                right += f" [freshness: {', '.join(warnings)}]"
+            parts = [
+                f"{name} no data"
+                if result["status"] == "no_data"
+                else f"{name} {result['fresh_pct']:g}%"
+                for name, result in freshness.items()
+            ]
+            right += f" [freshness: {' '.join(parts)}]"
+            statuses = {result["status"] for result in freshness.values()}
+            if "no_data" in statuses:
+                freshness_attr = self.colors.attrs.stale_attr
+            elif "stale" in statuses:
+                freshness_attr = self.colors.attrs.warning_attr
+            else:
+                freshness_attr = self.colors.attrs.header_data_attr
         elif data_is_stale:
             right = f"{right}{_STALE_SUFFIX}"
         # Determine if we need two-line mode
@@ -342,6 +350,7 @@ class HeaderRenderer:
                 is_right_side=True,
                 start_col=right_start_col,
                 log_size_warnings=header_info.log_size_warnings,
+                freshness_attr=freshness_attr,
             )
             self._apply_overrides_overlay(
                 show=header_info.show_only_overrides,
@@ -399,7 +408,7 @@ class HeaderRenderer:
                         self.safe_addstr(0, col, main_after, self.colors.attrs.header_data_attr)
                         if stale_text:
                             col += len(main_after)
-                            self.safe_addstr(0, col, stale_text, self.colors.attrs.stale_attr)
+                            self.safe_addstr(0, col, stale_text, freshness_attr)
                     else:
                         self.safe_addstr(0, header_offset, middle, 0)
                 else:
@@ -417,7 +426,7 @@ class HeaderRenderer:
                     self.safe_addstr(0, col, main_data, self.colors.attrs.header_data_attr)
                     if stale_text:
                         col += len(main_data)
-                        self.safe_addstr(0, col, stale_text, self.colors.attrs.stale_attr)
+                        self.safe_addstr(0, col, stale_text, freshness_attr)
                 else:
                     self.safe_addstr(0, header_offset, header[header_offset:], 0)
         else:

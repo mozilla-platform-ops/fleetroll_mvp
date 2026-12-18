@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
+import pytest
 from fleetroll.commands.monitor import (
     age_seconds,
     build_row_values,
@@ -1559,9 +1560,9 @@ def _make_header_renderer() -> tuple[HeaderRenderer, list[tuple]]:
     colors.color_enabled = False
     colors.curses_mod = MagicMock()
     colors.attrs.fleetroll_attr = 0
-    colors.attrs.header_data_attr = 0
+    colors.attrs.header_data_attr = 11
     colors.attrs.column_attr = 0
-    colors.attrs.warning_attr = 0
+    colors.attrs.warning_attr = 55
     colors.attrs.stale_attr = 99
     colors.attrs.overrides_badge_attr = 77
     colors.attrs.overrides_hosts_attr = 88
@@ -1644,12 +1645,37 @@ def test_header_shows_source_coverage_and_preserves_warning_when_narrow() -> Non
         usable_width=65,
         filtered_host_count=2,
         freshness={
-            "host": {"status": "stale", "hosts_fresh": 7},
+            "host": {"status": "stale", "fresh_pct": 70.0},
             "tc": {"status": "no_data", "hosts_fresh": 0},
         },
     )
     assert any(
-        text == " [freshness: host stale 7/10, tc no data]" and attr == 99
+        text == " [freshness: host 70% tc no data]" and attr == 99 for _, _, text, attr in calls
+    )
+
+
+@pytest.mark.parametrize("width", [80, 200])
+@pytest.mark.parametrize(
+    ("host_status", "host_pct", "expected_attr"),
+    [("fresh", 80.0, 11), ("stale", 79.9, 55), ("no_data", 0.0, 99)],
+)
+def test_header_freshness_color_matches_source_status(width, host_status, host_pct, expected_attr):
+    renderer, calls = _make_header_renderer()
+    renderer.draw_top_header(
+        header_info=_make_header_info(),
+        total_pages=1,
+        current_page=1,
+        scroll_indicator="",
+        updated="1m",
+        usable_width=width,
+        freshness={
+            "host": {"status": host_status, "fresh_pct": host_pct},
+            "tc": {"status": "fresh", "fresh_pct": 92.0},
+        },
+    )
+    host = "no data" if host_status == "no_data" else f"{host_pct:g}%"
+    assert any(
+        text == f" [freshness: host {host} tc 92%]" and attr == expected_attr
         for _, _, text, attr in calls
     )
 
