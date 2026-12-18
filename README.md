@@ -252,9 +252,11 @@ For a continuous adaptive watcher, run:
 uv run fr gather smart --focus linux --infrequent mac,windows
 ```
 
-The terminal interface keeps status and keys fixed around a scrolling event log.
-Press `q` to stop after the current scan, use the arrow keys or `j`/`k` to
-scroll, and press End to return to the latest event. The watcher attempts every
+The terminal interface starts paused and shows a population dashboard above a
+scrolling event log. Press Space to resume or pause; a pause lets the current
+scan finish. Press `q` to stop after the current scan, use the arrow keys or
+`j`/`k` to scroll events, `[`/`]` to scroll the dashboard on small terminals,
+and End to return to the latest event. The watcher attempts every
 host in each selected platform inventory, schedules Taskcluster and GitHub
 separately, and persists its schedule under `~/.fleetroll`. Failed hosts back
 off and remain eligible for retry. Add `--preview` to inspect the inventories

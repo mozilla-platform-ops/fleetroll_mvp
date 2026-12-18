@@ -1,5 +1,7 @@
 """Smart gather CLI preview coverage."""
 
+import threading
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -171,3 +173,66 @@ def test_headless_watcher_prints_event_lines(tmp_path, monkeypatch, mocker, caps
     mocker.patch.object(Watcher, "run", lambda watcher: watcher.emit("linux host ok attempted=1"))
     run_watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy(), interactive=False)
     assert capsys.readouterr().out == "linux host ok attempted=1\n"
+
+
+def test_paused_watcher_does_not_start_collection_until_resumed(tmp_path, monkeypatch, mocker):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    watcher = Watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy(), start_paused=True)
+    started = threading.Event()
+
+    def scan(*_args):
+        started.set()
+        watcher.stop.set()
+
+    mocker.patch.object(watcher, "host_scan", side_effect=scan)
+    mocker.patch.object(watcher, "source_scan", side_effect=scan)
+    thread = threading.Thread(target=watcher.run)
+    thread.start()
+    try:
+        assert not started.wait(0.2)
+        watcher.toggle_pause()
+        assert started.wait(3)
+    finally:
+        watcher.stop.set()
+        thread.join(timeout=3)
+    assert not thread.is_alive()
+
+
+def test_pause_during_scan_blocks_next_scan(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    watcher = Watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy())
+    started, finish = threading.Event(), threading.Event()
+
+    def scan():
+        started.set()
+        finish.wait(3)
+
+    thread = threading.Thread(target=lambda: watcher.run_scan(scan))
+    thread.start()
+    try:
+        assert started.wait(3)
+        watcher.toggle_pause()
+        assert watcher.active_scan
+        assert not watcher.run_scan(lambda: None)
+    finally:
+        finish.set()
+        thread.join(timeout=3)
+    assert not watcher.active_scan
+    assert not watcher.run_scan(lambda: None)
+
+
+def test_dashboard_uses_persisted_host_and_source_results(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = ScheduleStore(tmp_path / "schedule.db")
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    store.record("a", now - timedelta(minutes=3), succeeded=True)
+    store.record("a", now - timedelta(minutes=1), succeeded=False)
+    store.record_source("linux", "tc", now - timedelta(minutes=2), succeeded=False)
+    watcher = Watcher({"linux": ["a", "b"]}, {"linux"}, SchedulePolicy(), start_paused=True)
+    watcher.update_dashboard(store, now)
+    linux, github = watcher.dashboard
+    assert linux.host.label == "1/2 seen 1 fail"
+    assert linux.tc is not None
+    assert linux.tc.label == "failed"
+    assert github.host.label == "unknown"
+    store.close()

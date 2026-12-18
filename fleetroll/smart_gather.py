@@ -28,6 +28,7 @@ class HostSchedule:
     last_attempt: datetime | None = None
     consecutive_failures: int = 0
     override_present: bool | None = None
+    last_success: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -175,7 +176,7 @@ class ScheduleStore:
         if self.conn is None:
             return HostSchedule(priority)
         row = self.conn.execute(
-            "SELECT last_attempt, failures, override_present FROM host_schedule WHERE host = ?",
+            "SELECT last_attempt, failures, override_present, last_success FROM host_schedule WHERE host = ?",
             (host,),
         ).fetchone()
         if row is None:
@@ -185,6 +186,7 @@ class ScheduleStore:
             datetime.fromisoformat(row[0]) if row[0] else None,
             row[1],
             None if row[2] is None else bool(row[2]),
+            datetime.fromisoformat(row[3]) if row[3] else None,
         )
 
     def record(
@@ -224,12 +226,17 @@ class ScheduleStore:
         if self.conn is None:
             return HostSchedule(priority)
         row = self.conn.execute(
-            "SELECT last_attempt, failures FROM source_schedule WHERE population = ? AND source = ?",
+            "SELECT last_attempt, failures, last_success FROM source_schedule WHERE population = ? AND source = ?",
             (population, source),
         ).fetchone()
         if row is None:
             return HostSchedule(priority)
-        return HostSchedule(priority, datetime.fromisoformat(row[0]), row[1])
+        return HostSchedule(
+            priority,
+            datetime.fromisoformat(row[0]),
+            row[1],
+            last_success=datetime.fromisoformat(row[2]) if row[2] else None,
+        )
 
     def record_source(self, population: str, source: str, at: datetime, *, succeeded: bool) -> None:
         """Record an independently completed population/source attempt."""

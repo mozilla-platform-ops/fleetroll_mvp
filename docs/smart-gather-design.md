@@ -49,6 +49,15 @@ shows the available keys. Scrolling the log must not move either fixed line.
 Without a terminal on either standard input or output, it prints event lines
 instead of starting curses.
 
+The interactive watcher starts paused. Space resumes or requests a pause; an
+in-flight scan finishes before the pause takes effect. The dashboard shows one
+row per platform with host and Taskcluster state and next due times, and a
+separate shared GitHub row. Wide terminals also show the most recent attempt age.
+The host count represents hosts with at least one successful watcher observation,
+with current failures shown separately; Taskcluster does not invent per-host
+coverage from its batch status. The event pane fills remaining rows. On short
+terminals `[` and `]` scroll the dashboard without moving the fixed bars.
+
 The event log has one timestamped summary line per completed scan population
 and collection type. Include the platform, collector, attempted and successful
 counts, failure or unknown counts, elapsed time, and the next scheduled attempt

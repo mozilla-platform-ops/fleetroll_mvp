@@ -13,7 +13,14 @@ from fleetroll.smart_gather import (
     load_inventories,
     schedule_host,
 )
-from fleetroll.smart_gather_tui import ViewState, draw_screen, screen_lines
+from fleetroll.smart_gather_tui import (
+    DashboardCell,
+    DashboardRow,
+    ViewState,
+    dashboard_lines,
+    draw_screen,
+    screen_lines,
+)
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 POLICY = SchedulePolicy()
@@ -164,3 +171,51 @@ def test_draw_screen_pins_footer_and_clips_to_terminal(mocker):
         (1, 0, "new"),
         (2, 0, "q quit  ↑/↓"),
     ]
+
+
+def test_dashboard_uses_one_row_per_population_and_optional_last_age():
+    rows = [
+        DashboardRow(
+            "linux",
+            DashboardCell("1/2 seen", NOW, NOW + timedelta(minutes=3)),
+            DashboardCell("ok", NOW, NOW + timedelta(minutes=10)),
+        )
+    ]
+    narrow = dashboard_lines(rows, 80, NOW + timedelta(minutes=1))
+    wide = dashboard_lines(rows, 120, NOW + timedelta(minutes=1))
+    assert len(narrow) == len(wide) == 2
+    assert "LAST" not in narrow[0]
+    assert "LAST" in wide[0]
+    assert "linux" in wide[1]
+    assert "1/2 seen" in wide[1]
+    assert "ok" in wide[1]
+
+
+def test_events_fill_space_after_dashboard_and_resize():
+    dashboard = ["heading", "linux", "mac", "github"]
+    events = ["one", "two", "three", "four"]
+    tall = screen_lines("PAUSED", events, 9, 80, dashboard=dashboard, paused=True)
+    short = screen_lines("PAUSED", events, 7, 80, dashboard=dashboard, paused=True)
+    assert tall[1:5] == dashboard
+    assert tall[5:-1] == ["two", "three", "four"]
+    assert short[5:-1] == ["four"]
+    assert "Space resume" in tall[-1]
+
+
+def test_dashboard_colors_status_cells_without_moving_columns(mocker):
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (6, 81)
+    rows = [DashboardRow("linux", DashboardCell("1/2 seen 1 fail"), DashboardCell("ok"))]
+    lines = dashboard_lines(rows, 80, NOW)
+    draw_screen(
+        screen,
+        "RUNNING",
+        [],
+        ViewState(),
+        dashboard=lines,
+        paused=False,
+        dashboard_rows=rows,
+        cell_attrs={"failed": 2, "ok": 4},
+    )
+    screen.addstr.assert_any_call(2, 13, "1/2 seen 1 fail", 2)
+    screen.addstr.assert_any_call(2, 43, "ok", 4)

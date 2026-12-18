@@ -9,6 +9,7 @@ import io
 import threading
 import time
 from collections import deque
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from .smart_gather import (
     load_inventories,
     schedule_host,
 )
-from .smart_gather_tui import ViewState, draw_screen
+from .smart_gather_tui import DashboardCell, DashboardRow, ViewState, dashboard_lines, draw_screen
 
 
 class Watcher:
@@ -39,6 +40,7 @@ class Watcher:
         inventory_paths: dict[str, Path] | None = None,
         *,
         print_events: bool = False,
+        start_paused: bool = False,
     ):
         self.inventories = inventories
         self.focused = focused
@@ -50,7 +52,81 @@ class Watcher:
         self.lock = threading.Lock()
         self.events: deque[str] = deque(maxlen=1000)
         self.status = "Starting smart gather"
+        self.paused = start_paused
+        self.active_scan = False
+        self.active_target: tuple[str, str] | None = None
+        self.dashboard: list[DashboardRow] = []
         self.directory = Path.home() / ".fleetroll"
+
+    def toggle_pause(self) -> None:
+        with self.lock:
+            self.paused = not self.paused
+
+    def run_scan(self, callback, *args) -> bool:
+        """Start a scan atomically with respect to the operator's pause key."""
+        with self.lock:
+            if self.paused or self.stop.is_set():
+                return False
+            self.active_scan = True
+            if len(args) >= 3:
+                source = "host" if callback == self.host_scan else args[2]
+                self.active_target = ("github" if source == "github" else args[1], source)
+        try:
+            callback(*args)
+        finally:
+            with self.lock:
+                self.active_scan = False
+                self.active_target = None
+        return True
+
+    def update_dashboard(self, store: ScheduleStore, now: datetime) -> None:
+        rows = []
+        for platform, hosts in self.inventories.items():
+            priority = Priority.FOCUS if platform in self.focused else Priority.INFREQUENT
+            states = [store.get(host, priority) for host in hosts]
+            successes = sum(state.last_success is not None for state in states)
+            failures = sum(state.consecutive_failures > 0 for state in states)
+            attempts = [state.last_attempt for state in states if state.last_attempt is not None]
+            next_host = min(schedule_host(state, now, self.policy).due_at for state in states)
+            gate = schedule_host(
+                store.get_source(platform, "host_batch", priority), now, self.policy
+            )
+            if gate.reason == "failure backoff":
+                next_host = max(next_host, gate.due_at)
+            label = f"{successes}/{len(hosts)} seen"
+            if failures:
+                label += f" {failures} fail"
+            tc = store.get_source(platform, "tc", priority)
+            tc_label = (
+                "unknown"
+                if tc.last_attempt is None
+                else "failed"
+                if tc.consecutive_failures
+                else "ok"
+            )
+            rows.append(
+                DashboardRow(
+                    platform,
+                    DashboardCell(label, max(attempts) if attempts else None, next_host),
+                    DashboardCell(
+                        tc_label, tc.last_attempt, schedule_host(tc, now, self.policy).due_at
+                    ),
+                )
+            )
+        gh = store.get_source("all", "github", Priority.FOCUS)
+        gh_label = (
+            "unknown" if gh.last_attempt is None else "failed" if gh.consecutive_failures else "ok"
+        )
+        rows.append(
+            DashboardRow(
+                "github",
+                DashboardCell(
+                    gh_label, gh.last_attempt, schedule_host(gh, now, self.policy).due_at
+                ),
+            )
+        )
+        with self.lock:
+            self.dashboard = rows
 
     def emit(self, line: str) -> None:
         with self.lock:
@@ -232,6 +308,7 @@ class Watcher:
                         )
                     refresh_at = time.monotonic() + 300
                 now = datetime.now(UTC)
+                self.update_dashboard(store, now)
                 for platform, hosts in self.inventories.items():
                     priority = Priority.FOCUS if platform in self.focused else Priority.INFREQUENT
                     due = [
@@ -244,7 +321,7 @@ class Watcher:
                     )
                     batch_ready = gate.reason != "failure backoff" or gate.due_at <= now
                     if due and batch_ready and not self.stop.is_set():
-                        self.host_scan(store, platform, due[:20])
+                        self.run_scan(self.host_scan, store, platform, due[:20])
                     if (
                         not self.stop.is_set()
                         and schedule_host(
@@ -252,7 +329,7 @@ class Watcher:
                         ).due_at
                         <= now
                     ):
-                        self.source_scan(store, platform, "tc", hosts)
+                        self.run_scan(self.source_scan, store, platform, "tc", hosts)
                 if (
                     not self.stop.is_set()
                     and schedule_host(
@@ -260,7 +337,7 @@ class Watcher:
                     ).due_at
                     <= now
                 ):
-                    self.source_scan(store, "all", "github", [])
+                    self.run_scan(self.source_scan, store, "all", "github", [])
                 pieces = []
                 for platform, hosts in self.inventories.items():
                     priority = Priority.FOCUS if platform in self.focused else Priority.INFREQUENT
@@ -290,7 +367,14 @@ def run_watcher(
     interactive: bool = True,
 ) -> None:
     """Run the watcher and its curses interface until the operator quits."""
-    watcher = Watcher(inventories, focused, policy, inventory_paths, print_events=not interactive)
+    watcher = Watcher(
+        inventories,
+        focused,
+        policy,
+        inventory_paths,
+        print_events=not interactive,
+        start_paused=interactive,
+    )
     watcher.directory.mkdir(parents=True, exist_ok=True)
     lock_path = watcher.directory / "smart-gather.lock"
     with lock_path.open("a") as lock_file:
@@ -301,6 +385,21 @@ def run_watcher(
 
         def screen_loop(screen) -> None:
             screen.timeout(200)
+            bar_attr = curses.A_REVERSE
+            cell_attrs = {}
+            with contextlib.suppress(curses.error):
+                if curses.has_colors():
+                    curses.start_color()
+                    curses.init_pair(1, curses.COLOR_WHITE, curses.COLOR_BLUE)
+                    curses.init_pair(2, curses.COLOR_RED, curses.COLOR_BLACK)
+                    curses.init_pair(3, curses.COLOR_YELLOW, curses.COLOR_BLACK)
+                    curses.init_pair(4, curses.COLOR_GREEN, curses.COLOR_BLACK)
+                    bar_attr = curses.color_pair(1) | curses.A_BOLD
+                    cell_attrs = {
+                        "failed": curses.color_pair(2) | curses.A_BOLD,
+                        "active": curses.color_pair(3) | curses.A_BOLD,
+                        "ok": curses.color_pair(4),
+                    }
             worker = threading.Thread(target=watcher.run, daemon=True)
             worker.start()
             view = ViewState()
@@ -308,9 +407,52 @@ def run_watcher(
                 while True:
                     with watcher.lock:
                         status, events = watcher.status, list(watcher.events)
-                    draw_screen(screen, status, events, view)
+                        paused, active, rows = (
+                            watcher.paused,
+                            watcher.active_scan,
+                            list(watcher.dashboard),
+                        )
+                        target = watcher.active_target
+                    if target:
+                        updated = []
+                        for row in rows:
+                            if row.population == target[0]:
+                                if target[1] in ("host", "github"):
+                                    row = replace(row, host=replace(row.host, label="scanning"))
+                                elif row.tc is not None:
+                                    row = replace(row, tc=replace(row.tc, label="scanning"))
+                            updated.append(row)
+                        rows = updated
+                    state = (
+                        "PAUSING · current scan finishing"
+                        if paused and active
+                        else "PAUSED"
+                        if paused
+                        else "RUNNING"
+                    )
+                    height, width = screen.getmaxyx()
+                    del height
+                    lines = (
+                        dashboard_lines(rows, max(0, width - 1), datetime.now(UTC)) if rows else []
+                    )
+                    view.dashboard_scroll = min(view.dashboard_scroll, max(0, len(lines) - 1))
+                    draw_screen(
+                        screen,
+                        f" SMART GATHER  {state}  {status}",
+                        events,
+                        view,
+                        dashboard=lines,
+                        paused=paused,
+                        bar_attr=bar_attr,
+                        dashboard_rows=rows,
+                        cell_attrs=cell_attrs,
+                    )
+                    key = screen.getch()
+                    if key == ord(" "):
+                        watcher.toggle_pause()
+                        continue
                     if not view.key(
-                        screen.getch(),
+                        key,
                         up=curses.KEY_UP,
                         down=curses.KEY_DOWN,
                         end=curses.KEY_END,
@@ -321,7 +463,11 @@ def run_watcher(
                 watcher.stop.set()
                 while worker.is_alive():
                     draw_screen(
-                        screen, "Stopping after current scan...", list(watcher.events), view
+                        screen,
+                        "Stopping after current scan...",
+                        list(watcher.events),
+                        view,
+                        bar_attr=bar_attr,
                     )
                     worker.join(timeout=0.2)
 
