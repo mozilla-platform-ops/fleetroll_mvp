@@ -752,7 +752,7 @@ class MonitorDisplay:
             "uptime": "UPTIME",
             "role": "ROLE",
             "os": "OS",
-            "sha": "OVR_BCH",
+            "sha": "OVERRIDE",
             "vlt_sha": "VLT_SHA",
             "note": "NOTE",
             "tc_quar": "TC_QUAR",
@@ -821,7 +821,14 @@ class MonitorDisplay:
                         if self.sha_cache is not None and values.get("ovr_sha_full")
                         else None
                     )
-                    value = format_override_cell(value, checksum=checksum)
+                    wt = values.get("ovr_wt", "")
+                    value = format_override_cell(
+                        value,
+                        checksum=checksum,
+                        worker_type=self.sha_cache.abbreviate_worker_type(wt)
+                        if self.sha_cache and wt
+                        else wt,
+                    )
                 if col == "vlt_sha":
                     checksum = (
                         self.sha_cache.abbreviate_vault(values["vlt_sha_full"])

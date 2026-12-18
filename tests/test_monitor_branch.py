@@ -200,7 +200,7 @@ def test_keyboard_branch_sort_matches_query_and_retains_indicator(
     expected = ["host2", "host10", "host3", "host1", "host4", "host5"]
     assert sorted(display.hosts, key=display._get_sort_key) == expected  # noqa: SLF001
     _, labels, _ = display._compute_column_widths(display.hosts)  # noqa: SLF001
-    assert labels["sha"] == "OVR_BCH ↑"
+    assert labels["sha"] == "OVERRIDE ↑"
     cache, _, _ = branch_context
     rows = [
         build_row_values(h, display.latest[h], last_ok=display.latest_ok[h], sha_cache=cache)
@@ -213,7 +213,7 @@ def test_keyboard_branch_sort_matches_query_and_retains_indicator(
         display.set_query(f"sort:ovr_bch:{direction}")
         assert [r["host"] for r in apply_query(rows, display._query)] == order  # noqa: SLF001
         _, labels, _ = display._compute_column_widths(display.hosts)  # noqa: SLF001
-        assert labels["sha"] == "OVR_BCH " + ("↑" if direction == "asc" else "↓")
+        assert labels["sha"] == "OVERRIDE " + ("↑" if direction == "asc" else "↓")
 
 
 @pytest.mark.parametrize("surface", ["cli", "web"])

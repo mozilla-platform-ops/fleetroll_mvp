@@ -135,6 +135,11 @@ class RowRenderer:
         return {
             "host": host,
             "values": values,
+            "override_worker_type": (
+                sha_cache.abbreviate_worker_type(values["ovr_wt"])
+                if sha_cache is not None and values.get("ovr_wt")
+                else values.get("ovr_wt", "")
+            ),
             "override_checksum": (
                 sha_cache.abbreviate_override(values["ovr_sha_full"])
                 if sha_cache is not None and values.get("ovr_sha_full")
@@ -192,6 +197,7 @@ class RowRenderer:
             widths=widths,
             override_checksum=render_data.get("override_checksum"),
             vault_checksum=render_data.get("vault_checksum"),
+            override_worker_type=render_data.get("override_worker_type", ""),
         )
         col = 0
         for col_name, cell in zip(columns, row_cells):
@@ -295,19 +301,22 @@ class RowRenderer:
                 full_value = values.get("sha", "")
                 if full_value not in ("-", "?"):
                     marker_attr = sha_colors.get(full_value, 0)
-                    branch, checksum, marker = override_cell_parts(
+                    branch, checksum, _marker = override_cell_parts(
                         full_value, checksum=render_data.get("override_checksum")
                     )
-                    parts = [(branch, marker_attr), (checksum, 0 if branch else marker_attr)]
-                    if marker:
-                        parts.append((marker, self.colors.red_attr()))
+                    wt = render_data.get("override_worker_type", "")
+                    parts = [
+                        (branch, marker_attr),
+                        (f"wt:{wt}" if wt else "", marker_attr),
+                        (checksum, 0 if branch or wt else marker_attr),
+                    ]
                     offset = 0
                     for text, part_attr in parts:
                         if not text or offset >= len(cell):
                             continue
                         if offset:
-                            draw(row, col + offset, " ", 0)
-                            offset += 1
+                            draw(row, col + offset, "  ", 0)
+                            offset += 2
                         visible = text[: max(len(cell) - offset, 0)]
                         if visible:
                             draw(row, col + offset, visible, part_attr)

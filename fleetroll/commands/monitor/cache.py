@@ -8,7 +8,6 @@ import re
 from collections.abc import Iterable
 from os.path import commonprefix
 from pathlib import Path
-from typing import cast
 
 
 def override_configuration_key(content: str) -> str | None:
@@ -79,7 +78,8 @@ def parse_override_content(content: str) -> dict[str, str | None] | None:
     repo_url = _literal_assignment(content, name="PUPPET_REPO")
     branch = _literal_assignment(content, name="PUPPET_BRANCH")
 
-    if not branch:
+    worker_type_override = _literal_assignment(content, name="WORKER_TYPE_OVERRIDE")
+    if not branch and not worker_type_override:
         return None
 
     # Extract username and repo name from GitHub URL if available
@@ -91,8 +91,6 @@ def parse_override_content(content: str) -> dict[str, str | None] | None:
         if user_match:
             user = user_match.group(1)
             repo_name = user_match.group(2)
-
-    worker_type_override = _literal_assignment(content, name="WORKER_TYPE_OVERRIDE")
 
     return {
         "user": user,
@@ -269,11 +267,22 @@ class ShaInfoCache:
                 if info:
                     self.override_cache[sha_prefix] = info
 
-        if info:
-            # branch is always str (never None) because parse_override_file returns
-            # None if branch parsing fails, so when info exists, branch is always set
-            return cast("str", info["branch"])
-        return "-"
+        return (info.get("branch") if info else None) or "-"
+
+    def abbreviate_worker_type(self, worker_type: str) -> str:
+        """Use a unique hyphen-delimited suffix among known override settings."""
+        known = {info.get("worker_type_override") for info in self.override_cache.values()}
+        parts = worker_type.split("-")
+        for count in range(1, len(parts)):
+            suffix = "-".join(parts[-count:])
+            if all(
+                other == worker_type
+                or not other
+                or (not other.endswith("-" + suffix) and other != suffix)
+                for other in known
+            ):
+                return "…-" + suffix
+        return worker_type
 
     def get_override_details(self, sha256: str) -> dict[str, str | None] | None:
         """Get full override details (user, repo, branch) for a SHA.

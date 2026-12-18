@@ -111,10 +111,10 @@ class TestMonitorLayout:
             rows=40,
             env=_session_env(tmux_monitor_env["home"]),
         ) as sess:
-            expected = "feature-very-long-name-distinct 0000 *wt"
+            expected = "feature-very-long-name-distinct  wt:…-pool  0000"
             assert sess.wait_for(expected, timeout=15.0), sess.capture()
-            header = next(line for line in sess.capture().splitlines() if "OVR_BCH" in line)
-            assert header.index("UPTIME") - header.index("OVR_BCH") == len(expected) + 3
+            header = next(line for line in sess.capture().splitlines() if "OVERRIDE" in line)
+            assert header.index("UPTIME") - header.index("OVERRIDE") == len(expected) + 3
 
     def test_header_visible(self, tmux_session: TmuxSession) -> None:
         """The top header line is present."""
@@ -137,12 +137,12 @@ class TestMonitorLayout:
             expected = "0000 ack-alabama ↪ linux_prod"
             assert sess.wait_for(expected, timeout=15.0), sess.capture()
             header = next(line for line in sess.capture().splitlines() if "VLT_SHA" in line)
-            assert header.index("OVR_BCH") - header.index("VLT_SHA") == len(expected) + 3
+            assert header.index("OVERRIDE") - header.index("VLT_SHA") == len(expected) + 3
 
     def test_column_headers_present(self, tmux_session: TmuxSession) -> None:
         """Key column labels appear in the rendered header."""
         screen = tmux_session.capture()
-        for col in ("OS", "ROLE", "OVR_BCH"):
+        for col in ("OS", "ROLE", "OVERRIDE"):
             assert col in screen, f"Column '{col}' not found in screen"
         for col in ("CONFIG", "ACTIVITY", "VERIFY_AGE", "VERIFY_WHY", "GW_RUN", "DISK", "GWHC_AGE"):
             assert col not in screen

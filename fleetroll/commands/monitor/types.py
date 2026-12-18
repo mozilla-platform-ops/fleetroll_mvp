@@ -116,8 +116,8 @@ OS        Host operating system (M=macOS/Darwin, L=Linux, W=Windows)
 VLT_SHA   Abbreviated vault checksum + full mnemonic and optional symlink name
           ↪ marks the symlink name
           Checksum uses 4 characters, 8 on collision, longer if needed
-OVR_BCH   Complete override branch + abbreviated checksum
-          *wt = override sets a Taskcluster worker pool
+OVERRIDE  Override branch, worker type, and abbreviated checksum
+          wt: = shortened worker type set by the override
           Checksum uses 4 characters, 8 on collision, longer if needed
           Query ovr_bch matches raw branch; sort ignores case, missing last
           ovr_checksum: full checksum (= exact; ~ substring, including prefix)

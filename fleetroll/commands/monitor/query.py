@@ -30,8 +30,9 @@ KNOWN_COLUMNS = frozenset(
         "override",  # present / absent / ? (unknown)
         "vlt_sha",
         "sha",
-        "ovr_bch",  # canonical raw branch (display label "OVR_BCH")
+        "ovr_bch",  # canonical raw branch
         "ovr_branch",
+        "ovr_wt",  # full worker type set by the override
         "ovr_checksum",  # full override file checksum
         "ovr_sha_full",
         "ovr_sha",  # legacy alias

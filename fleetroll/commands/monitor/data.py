@@ -396,14 +396,16 @@ def build_ok_row_values(
 
     # WT_OVR: does the override set a Taskcluster worker pool?
     #   "Y" override sets WORKER_TYPE_OVERRIDE, "N" override present but doesn't,
-    #   "-" no override. When set, mark the OVR_BCH cell with a "*wt" suffix.
+    #   "-" no override. Preserve the legacy *wt suffix in the raw SHA field.
     wt_ovr = "-"
+    ovr_wt = ""
     if override_present:
         wt_ovr = "N"
         if sha_cache:
             details = sha_cache.get_override_details(sha_full)
             if details and details.get("worker_type_override"):
                 wt_ovr = "Y"
+                ovr_wt = details["worker_type_override"] or ""
                 sha = f"{sha} *wt"
 
     meta = observed.get("override_meta") or {}
@@ -648,6 +650,7 @@ def build_ok_row_values(
         "sha": sha,
         "vlt_sha": vault_sha,
         "ovr_branch": ovr_branch,
+        "ovr_wt": ovr_wt,
         "ovr_sha_full": sha_full,
         "vlt_sha_full": vault_sha_full,
         "vlt_mnemonic": vlt_mnemonic,
@@ -709,6 +712,7 @@ def _build_legacy_row_values(
             "sha": "?",
             "vlt_sha": "?",
             "ovr_branch": "",
+            "ovr_wt": "",
             "ovr_sha_full": "",
             "vlt_sha_full": "",
             "vlt_mnemonic": "",
@@ -766,6 +770,7 @@ def _build_legacy_row_values(
             "sha": "-",
             "vlt_sha": "-",
             "ovr_branch": "",
+            "ovr_wt": "",
             "ovr_sha_full": "",
             "vlt_sha_full": "",
             "vlt_mnemonic": "",

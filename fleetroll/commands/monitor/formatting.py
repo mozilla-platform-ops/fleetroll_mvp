@@ -64,9 +64,12 @@ def override_cell_parts(value: str, *, checksum: str | None = None) -> tuple[str
     return branch, checksum, marker
 
 
-def format_override_cell(value: str, *, checksum: str | None = None) -> str:
+def format_override_cell(value: str, *, checksum: str | None = None, worker_type: str = "") -> str:
     """Drop checksum parentheses while retaining the complete branch name."""
-    return " ".join(part for part in override_cell_parts(value, checksum=checksum) if part)
+    branch, checksum, _marker = override_cell_parts(value, checksum=checksum)
+    return "  ".join(
+        part for part in (branch, f"wt:{worker_type}" if worker_type else "", checksum) if part
+    )
 
 
 def vault_cell_parts(value: str, *, checksum: str | None = None) -> tuple[str, str, str]:
@@ -107,6 +110,7 @@ def render_cell_text(
     include_marker: bool = True,
     override_checksum: str | None = None,
     vault_checksum: str | None = None,
+    override_worker_type: str = "",
 ) -> str:
     """Render a padded cell for a column."""
     if col_name == "uptime" and include_marker:
@@ -114,7 +118,12 @@ def render_cell_text(
     if col_name == "data" and include_marker:
         return clip_cell(format_data_cell(value), width)
     if col_name == "sha" and include_marker:
-        return clip_cell(format_override_cell(value, checksum=override_checksum), width)
+        return clip_cell(
+            format_override_cell(
+                value, checksum=override_checksum, worker_type=override_worker_type
+            ),
+            width,
+        )
     if col_name == "vlt_sha" and include_marker:
         return clip_cell(format_vault_cell(value, checksum=vault_checksum), width)
     if include_marker and col_name == "role" and width >= 2:
@@ -130,6 +139,7 @@ def render_row_cells(
     include_marker: bool = True,
     override_checksum: str | None = None,
     vault_checksum: str | None = None,
+    override_worker_type: str = "",
 ) -> list[str]:
     """Render padded cell strings for a row."""
     return [
@@ -140,6 +150,7 @@ def render_row_cells(
             include_marker=include_marker,
             override_checksum=override_checksum,
             vault_checksum=vault_checksum,
+            override_worker_type=override_worker_type,
         )
         for col in columns
     ]
@@ -192,7 +203,7 @@ def compute_columns_and_widths(
         "uptime": "UPTIME",
         "role": "ROLE",
         "os": "OS",
-        "sha": "OVR_BCH",
+        "sha": "OVERRIDE",
         "vlt_sha": "VLT_SHA",
         "note": "NOTE",
         "tc_quar": "TC_QUAR",
@@ -268,7 +279,12 @@ def compute_columns_and_widths(
                     if sha_cache is not None and values.get("ovr_sha_full")
                     else None
                 )
-                value = format_override_cell(value, checksum=checksum)
+                wt = values.get("ovr_wt", "")
+                value = format_override_cell(
+                    value,
+                    checksum=checksum,
+                    worker_type=sha_cache.abbreviate_worker_type(wt) if sha_cache and wt else wt,
+                )
             if col == "vlt_sha":
                 checksum = (
                     sha_cache.abbreviate_vault(values["vlt_sha_full"])
@@ -377,6 +393,8 @@ def format_monitor_row(
         if sha_cache is not None and values.get("vlt_sha_full")
         else None
     )
+    wt = values.get("ovr_wt", "")
+    override_worker_type = sha_cache.abbreviate_worker_type(wt) if sha_cache and wt else wt
     parts = [
         render_cell_text(
             col,
@@ -385,6 +403,7 @@ def format_monitor_row(
             include_marker=(col in ("uptime", "data", "sha", "vlt_sha")),
             override_checksum=override_checksum,
             vault_checksum=vault_checksum,
+            override_worker_type=override_worker_type,
         )
         for col in columns
     ]
@@ -434,7 +453,7 @@ def render_monitor_lines(
         "uptime": "UPTIME",
         "role": "ROLE",
         "os": "OS",
-        "sha": "OVR_BCH",
+        "sha": "OVERRIDE",
         "vlt_sha": "VLT_SHA",
         "note": "NOTE",
         "tc_quar": "TC_QUAR",

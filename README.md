@@ -461,6 +461,7 @@ Filters are space-separated conditions (all must match). Each condition is `COLU
 | `role` | | string | Puppet role |
 | `override` | | string | Recorded file presence: `present` / `absent`; unknown evidence matches neither |
 | `ovr_bch` | `ovr_branch` | string | Raw override branch; excludes checksum and worker-pool annotations |
+| `ovr_wt` | `ovr_wt` | string | Full worker type set by the override, if available |
 | `ovr_checksum` | `ovr_sha_full` | string | Full override file checksum: `=` exact, `~` substring (including prefixes) |
 | `sha` | `ovr_sha` | string | Legacy formatted override branch / SHA text, including annotations |
 | `wt_ovr` | | string | override sets a TC worker pool: `y`/`n`/`-` (filter-only †) |
@@ -579,7 +580,10 @@ uv run fleetroll host monitor configs/host-lists/linux/all.list
 # keys: q quit, up/down (or j/k) scroll, left/right horizontal scroll, PgUp/PgDn page
 ```
 
-`OVR_BCH` colors group overrides with identical literal settings, ignoring comments,
+`OVERRIDE` shows the branch and a shortened worker type when present, followed by
+the abbreviated checksum. Worker type suffixes expand when needed to distinguish
+known override settings; `ovr_wt` filters use the full value. Colors group overrides
+with identical literal settings, ignoring comments,
 blank lines, assignment order, spacing, and quote style. Every active variable
 (including repo, branch, mail, and worker type) and its export flag participates.
 Files containing shell expressions, repeated assignments, or unavailable local

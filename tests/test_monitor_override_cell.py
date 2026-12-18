@@ -23,16 +23,16 @@ from fleetroll.commands.monitor.row_renderer import RowRenderer
         ("-", "-"),
         ("?", "?"),
         ("test_sha", "test"),
-        ("test_sha *wt", "test *wt"),
-        ("main (test_sha)", "main test"),
-        ("main (test_sha) *wt", "main test *wt"),
+        ("test_sha *wt", "test"),
+        ("main (test_sha)", "main  test"),
+        ("main (test_sha) *wt", "main  test"),
         (
             "feature-very-long-name-distinct (test_sha) *wt",
-            "feature-very-long-name-distinct test *wt",
+            "feature-very-long-name-distinct  test",
         ),
-        ("abcdefghijklmnopqrstuvwxy (test_sha)", "abcdefghijklmnopqrstuvwxy test"),
-        ("abcdefghijklmnopqrstuvwxyz (test_sha)", "abcdefghijklmnopqrstuvwxyz test"),
-        ("branch*wt-name (test_sha)", "branch*wt-name test"),
+        ("abcdefghijklmnopqrstuvwxy (test_sha)", "abcdefghijklmnopqrstuvwxy  test"),
+        ("abcdefghijklmnopqrstuvwxyz (test_sha)", "abcdefghijklmnopqrstuvwxyz  test"),
+        ("branch*wt-name (test_sha)", "branch*wt-name  test"),
     ],
 )
 def test_compact_override(raw, expected):
@@ -42,10 +42,10 @@ def test_compact_override(raw, expected):
 def test_override_parts_preserve_complete_branch_and_identity_suffix():
     raw = "feature-very-long-name-distinct (test_sha) *wt"
     branch, checksum, marker = override_cell_parts(raw, checksum="test_sha")
-    expected = "feature-very-long-name-distinct test_sha *wt"
+    expected = "feature-very-long-name-distinct  test_sha"
     cell = render_cell_text("sha", raw, len(expected), override_checksum="test_sha")
     assert cell == expected
-    assert cell.rstrip().endswith("test_sha *wt")
+    assert cell.rstrip().endswith("test_sha")
     assert checksum == "test_sha"
     assert marker == "*wt"
     assert branch == "feature-very-long-name-distinct"
@@ -87,7 +87,7 @@ def test_override_rendering_preserves_full_color_key_and_suffix(override_context
     )
     raw = render_data["values"]["sha"]
     assert raw == "feature-very-long-name-distinct (test_sha)" + (" *wt" if pool_override else "")
-    expected = format_override_cell(raw)
+    expected = format_override_cell(raw, worker_type="…-pool" if pool_override else "")
     width = len(expected)
     renderer.draw_host_row(
         1,
@@ -102,7 +102,7 @@ def test_override_rendering_preserves_full_color_key_and_suffix(override_context
     assert cell_calls[0][3] == 777
     assert next(call for call in cell_calls if call[2] == "test")[3] == 0
     if pool_override:
-        assert next(call for call in cell_calls if call[2] == "*wt")[3] == 600
+        assert next(call for call in cell_calls if call[2] == "wt:…-pool")[3] == 777
     assert any(call.args == (1, width, " | ", 0) for call in calls)
 
 
@@ -131,7 +131,7 @@ def test_override_width_in_text_and_tui(override_context, monkeypatch):
             max_width=0,
             cap_widths=cap_widths,
         )
-        expected = "feature-very-long-name-distinct test *wt"
+        expected = "feature-very-long-name-distinct  wt:…-pool  test"
         assert text_widths["sha"] == tui_widths["sha"] == len(expected)
         cell = format_monitor_row(
             "host1",
@@ -165,7 +165,7 @@ def test_hidden_override_collision_uses_full_checksums(override_context):
         widths=widths,
     )
     assert cell.startswith("feature-very-long-name-distinct ")
-    assert cell.endswith("test_sha_o *wt")
+    assert cell.endswith("wt:…-pool  test_sha_o")
     assert cache.abbreviate_override("test_sha_second_value") == "test_sha_s"
     # Filtering away a known collision does not shorten the prefix again.
     compute_columns_and_widths(
@@ -193,6 +193,38 @@ def test_short_filename_alias_does_not_expand_its_full_checksum(tmp_path):
     assert cache.abbreviate_override("blue_first_override_value") == "blue"
 
 
+def test_worker_type_only_override_is_parsed_and_displayed(tmp_path):
+    (tmp_path / "abcd1234").write_text("WORKER_TYPE_OVERRIDE='gecko-t-linux-talos-control'\n")
+    cache = ShaInfoCache(overrides_dir=tmp_path, vault_dir=tmp_path / "vault")
+    cache.load_all()
+    record = {"ok": True, "observed": {"override_present": True, "override_sha256": "abcd1234"}}
+    from fleetroll.commands.monitor.data import build_row_values
+
+    values = build_row_values("host", record, sha_cache=cache)
+    assert values["ovr_branch"] == ""
+    assert values["ovr_wt"] == "gecko-t-linux-talos-control"
+    assert values["wt_ovr"] == "Y"
+    _, widths = compute_columns_and_widths(
+        hosts=["host"], latest={"host": record}, sha_cache=cache, max_width=0
+    )
+    assert (
+        format_monitor_row("host", record, columns=["sha"], widths=widths, sha_cache=cache).strip()
+        == "wt:…-control  abcd"
+    )
+
+
+def test_worker_type_suffixes_expand_to_avoid_collisions(tmp_path):
+    cache = ShaInfoCache(overrides_dir=tmp_path, vault_dir=tmp_path)
+    cache.override_cache = {
+        "a": {"worker_type_override": "linux-control"},
+        "b": {"worker_type_override": "windows-control"},
+        "c": {"worker_type_override": "linux-other"},
+    }
+    assert cache.abbreviate_worker_type("linux-control") == "linux-control"
+    assert cache.abbreviate_worker_type("windows-control") == "windows-control"
+    assert cache.abbreviate_worker_type("linux-other") == "…-other"
+
+
 def test_extreme_collision_keeps_unique_checksum_and_pool_marker(override_context):
     cache, latest = override_context
     shared = "shared_prefix_" * 3
@@ -215,5 +247,5 @@ def test_extreme_collision_keeps_unique_checksum_and_pool_marker(override_contex
         columns=["sha"],
         widths=widths,
     )
-    assert cell == "feature-very-long-name-distinct " + shared + "f *wt"
+    assert cell == "feature-very-long-name-distinct  wt:…-pool  " + shared + "f"
     assert widths["sha"] == len(cell)
