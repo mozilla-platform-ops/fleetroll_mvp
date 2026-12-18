@@ -304,6 +304,14 @@ Missing checks remain unknown and evidence is
 stale after 15 minutes. See [recorded diagnostics](docs/reference/recorded-gwhc.md)
 for thresholds, query fields, timestamps and JSON contracts.
 
+When adding evidence fields, identify their source in the name or enclosing
+namespace and keep source observations separate from derived verification.
+Configured intent, host-observed identity, and Taskcluster registration are
+distinct evidence. Expose timestamps, freshness, and unknown or failed collection
+states so monitor and filter consumers can interpret them. Existing persisted
+fields and filter names are compatibility surfaces; migrate them deliberately.
+The shared field registry is planned in bead `mvp-liou`.
+
 For SSH-unreachable hosts, monitor JSON also exposes a durable historical worker
 identity with its original timestamp and contradiction signals. An explicit
 `uv run fleetroll gather tc --use-historical-identity HOST_OR_FILE` queries that

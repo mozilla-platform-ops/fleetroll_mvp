@@ -263,6 +263,17 @@ Suggested commit message:
 
 ## Code Quality Practices
 
+### Evidence Field Naming
+
+- Name new evidence fields with their source or place them in a source namespace;
+  distinguish gwhc, host configuration, Puppet, and Taskcluster observations.
+- Keep configured intent, observed identity, and derived verification separate.
+  Preserve source timestamps, freshness, and unknown or failed collection states.
+- Make field meanings and provenance discoverable to monitor, filter, and JSON
+  consumers. Reuse a shared field registry when one is available.
+- Existing persisted fields, filters, and labels are compatibility surfaces. Do
+  not rename them without an explicit migration and tests.
+
 ### Function Arguments (positional vs keyword)
 
 - Prefer keyword arguments for readability and API stability.
