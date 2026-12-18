@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from ..cli_types import DataFreshnessArgs
 
 
-def _source_result(
+def summarize_source_freshness(
     records: dict[str, dict[str, Any]],
     *,
     hosts_total: int,
@@ -69,7 +69,7 @@ def _host_result(
         from ..db import get_latest_host_observations
 
         _latest, latest_ok = get_latest_host_observations(conn, hosts)
-    return _source_result(
+    return summarize_source_freshness(
         latest_ok,
         hosts_total=len(hosts),
         threshold=threshold,
@@ -91,7 +91,7 @@ def _tc_result(
         from ..db import get_latest_tc_workers
 
         latest = get_latest_tc_workers(conn, hosts)
-    return _source_result(
+    return summarize_source_freshness(
         latest,
         hosts_total=len(hosts),
         threshold=threshold,

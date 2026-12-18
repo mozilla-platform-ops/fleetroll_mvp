@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from fleetroll.commands.monitor import load_tc_worker_data_from_db, most_recent_ok_ts
+from fleetroll.data_provider import LocalProvider
 from fleetroll.db import get_connection, init_db, insert_tc_worker
 
 
@@ -85,6 +86,14 @@ def test_load_tc_worker_data_from_db_empty(db_conn) -> None:
     result = load_tc_worker_data_from_db(conn, hosts=hosts)
 
     assert result == {}
+
+
+def test_tc_freshness_records_preserve_full_hostnames(db_conn) -> None:
+    hosts = ["worker.one.example", "worker.two.example"]
+    for host in hosts:
+        insert_tc_worker(db_conn, {"host": host, "ts": "2099-01-01T00:00:00+00:00"})
+    records = LocalProvider(db_conn).load_tc_workers_by_host(hosts=hosts)
+    assert set(records) == set(hosts)
 
 
 def test_load_tc_worker_data_from_db_latest_only(db_conn) -> None:

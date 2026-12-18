@@ -15,8 +15,9 @@ if TYPE_CHECKING:
     from .cache import ShaInfoCache
     from .named_filters import NamedFilter
 
-from ...constants import STALE_DATA_THRESHOLD_SECONDS
+from ...constants import MIN_FRESH_PERCENT, STALE_DATA_THRESHOLD_SECONDS
 from ...utils import check_log_sizes
+from ..data_freshness import summarize_source_freshness
 from .curses_colors import CursesColors
 from .data import (
     age_seconds,
@@ -24,7 +25,6 @@ from .data import (
     detect_common_fqdn_suffix,
     get_host_sort_key,
     humanize_duration,
-    most_recent_ok_ts,
     strip_fqdn,
 )
 from .filter_history import (
@@ -174,6 +174,7 @@ class MonitorDisplay:
         self.latest_ok = latest_ok
         self.tc_data = tc_data
         self.provider = provider
+        self.tc_freshness_data = provider.load_tc_workers_by_host(hosts=hosts)
         self.github_refs = github_refs
         self.lookup_attempts = provider.load_tc_lookup_attempts(hosts=hosts)
         self._verifications: dict[str, dict[str, Any]] = {}
@@ -555,9 +556,15 @@ class MonitorDisplay:
             return False
         self._tc_poll_time = now
         new_data = self.provider.load_tc_workers(hosts=self.hosts)
+        new_freshness_data = self.provider.load_tc_workers_by_host(hosts=self.hosts)
         new_lookups = self.provider.load_tc_lookup_attempts(hosts=self.hosts)
-        if new_data != self.tc_data or new_lookups != self.lookup_attempts:
+        if (
+            new_data != self.tc_data
+            or new_lookups != self.lookup_attempts
+            or new_freshness_data != self.tc_freshness_data
+        ):
             self.tc_data = new_data
+            self.tc_freshness_data = new_freshness_data
             self.lookup_attempts = new_lookups
             self._touch_updated()
             return True
@@ -678,9 +685,22 @@ class MonitorDisplay:
         updated_age = age_seconds(self.last_updated) if self.last_updated else None
         updated = humanize_duration(updated_age) if updated_age is not None else "never"
 
-        most_recent_ok = most_recent_ok_ts(self.latest_ok)
-        ok_age = age_seconds(most_recent_ok) if most_recent_ok else None
-        data_is_stale = ok_age is None or ok_age > STALE_DATA_THRESHOLD_SECONDS
+        host_records = {host: self.latest_ok[host] for host in self.hosts if host in self.latest_ok}
+        tc_records = {
+            host: self.tc_freshness_data[host]
+            for host in self.hosts
+            if host in self.tc_freshness_data
+        }
+        freshness = {
+            name: summarize_source_freshness(
+                records,
+                hosts_total=len(self.hosts),
+                threshold=STALE_DATA_THRESHOLD_SECONDS,
+                min_fresh_pct=MIN_FRESH_PERCENT,
+                successful_only=name == "host",
+            )
+            for name, records in (("host", host_records), ("tc", tc_records))
+        }
 
         return {
             "height": height,
@@ -690,7 +710,7 @@ class MonitorDisplay:
             "total_pages": total_pages,
             "current_page": current_page,
             "updated": updated,
-            "data_is_stale": data_is_stale,
+            "freshness": freshness,
         }
 
     def _compute_column_widths(
@@ -976,7 +996,7 @@ class MonitorDisplay:
             updated=metrics["updated"],
             usable_width=metrics["usable_width"],
             filtered_host_count=filtered_count,
-            data_is_stale=metrics["data_is_stale"],
+            freshness=metrics["freshness"],
         )
         self.header_renderer.draw_column_header(
             labels=labels,

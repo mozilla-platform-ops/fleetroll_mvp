@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.metadata import version as get_version
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .curses_colors import CursesColors
@@ -23,6 +23,9 @@ def _split_stale_suffix(text: str) -> tuple[str, str]:
     """Split off _STALE_SUFFIX from text end. Returns (main, stale_text)."""
     if text.endswith(_STALE_SUFFIX):
         return text[: -len(_STALE_SUFFIX)], _STALE_SUFFIX
+    pos = text.rfind(" [freshness: ")
+    if pos >= 0 and text.endswith("]"):
+        return text[:pos], text[pos:]
     return text, ""
 
 
@@ -239,6 +242,7 @@ class HeaderRenderer:
         usable_width: int,
         filtered_host_count: int | None = None,
         data_is_stale: bool = False,
+        freshness: dict[str, dict[str, Any]] | None = None,
     ) -> int:
         """Render the top information banner with metadata.
 
@@ -301,7 +305,18 @@ class HeaderRenderer:
         if header_info.log_size_warnings:
             warnings_text = ", ".join(header_info.log_size_warnings)
             right = f"⚠ Large logs: {warnings_text} (run 'fleetroll maintain') | {right}"
-        if data_is_stale:
+        if freshness is not None:
+            warnings = []
+            for name, result in freshness.items():
+                if result["status"] == "stale":
+                    warnings.append(
+                        f"{name} stale {result['hosts_fresh']}/{header_info.total_hosts}"
+                    )
+                elif result["status"] == "no_data":
+                    warnings.append(f"{name} no data")
+            if warnings:
+                right += f" [freshness: {', '.join(warnings)}]"
+        elif data_is_stale:
             right = f"{right}{_STALE_SUFFIX}"
         # Determine if we need two-line mode
         use_two_lines = usable_width > 0 and len(left) + 1 + len(right) > usable_width
@@ -313,7 +328,11 @@ class HeaderRenderer:
                 left = clip_cell(left, usable_width).rstrip()
             # Truncate right only if it exceeds usable_width on its own
             if len(right) > usable_width:
-                right = clip_cell(right, usable_width).rstrip()
+                main, warning = _split_stale_suffix(right)
+                if warning and len(warning) < usable_width:
+                    right = clip_cell(main, usable_width - len(warning)).rstrip() + warning
+                else:
+                    right = clip_cell(right, usable_width).rstrip()
             # Render left on row 0, right on row 1 (right-aligned)
             self.render_header_line(left, row=0, log_size_warnings=header_info.log_size_warnings)
             right_start_col = max(usable_width - len(right), 0)

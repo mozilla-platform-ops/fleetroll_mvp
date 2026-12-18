@@ -55,7 +55,8 @@ DB_FILE_NAME = "fleetroll.db"
 DB_RETENTION_LIMIT = 10  # Keep latest N records per key in SQLite tables
 
 # Monitor display settings
-STALE_DATA_THRESHOLD_SECONDS = 3600  # 1 hour — show [stale] if no ok checks within this window
+STALE_DATA_THRESHOLD_SECONDS = 3600  # 1 hour freshness window
+MIN_FRESH_PERCENT = 80
 
 # Default TaskCluster provisioner. Used when a host's worker pool comes from a
 # WORKER_TYPE_OVERRIDE (which names only a pool, not a provisioner) and the

@@ -25,6 +25,23 @@ def display(monkeypatch):
     )
 
 
+def test_freshness_uses_full_host_list_and_separate_sources(display):
+    display.stdscr.getmaxyx.return_value = (30, 120)
+    display.hosts = [f"host{i}.example.com" for i in range(5)]
+    fresh = {"ts": "2099-01-01T00:00:00+00:00", "ok": True}
+    old = {"ts": "2020-01-01T00:00:00+00:00", "ok": True}
+    display.latest_ok = dict.fromkeys(display.hosts[:3], fresh)
+    display.latest_ok[display.hosts[3]] = old
+    display.tc_freshness_data = dict.fromkeys(display.hosts[:4], fresh)
+
+    freshness = display._compute_screen_metrics(host_count=1)["freshness"]  # noqa: SLF001
+    assert freshness["host"]["status"] == "stale"
+    assert freshness["host"]["hosts_fresh"] == 3
+    assert freshness["tc"]["status"] == "fresh"  # Exactly 80%.
+    display.tc_freshness_data = {}
+    assert display._compute_screen_metrics()["freshness"]["tc"]["status"] == "no_data"  # noqa: SLF001
+
+
 @pytest.mark.parametrize("offset", [0, 1, 6, 12, 24, 100])
 @pytest.mark.parametrize("screen_width", [0, 3, 8, 9, 12, 25, 100])
 def test_clip_colored_spans_at_both_edges(offset, screen_width):

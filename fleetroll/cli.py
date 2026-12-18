@@ -52,6 +52,7 @@ from .commands import (
     cmd_vault_show,
     cmd_web,
 )
+from .constants import MIN_FRESH_PERCENT
 from .exceptions import CommandFailureError, FleetRollError, UserError
 from .guide import guide
 from .selection import prepare_selection
@@ -1292,7 +1293,7 @@ def maintain(audit_log: str | None, confirm: bool, force: bool):
 @click.option(
     "--min-fresh-pct",
     type=int,
-    default=80,
+    default=MIN_FRESH_PERCENT,
     show_default=True,
     help="Minimum percentage of hosts that must have fresh data from each source.",
 )

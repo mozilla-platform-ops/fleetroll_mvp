@@ -1633,6 +1633,27 @@ def test_draw_top_header_stale_uses_stale_attr() -> None:
     assert stale_calls[0][3] == 99, f"Expected stale_attr=99, got {stale_calls[0][3]}"
 
 
+def test_header_shows_source_coverage_and_preserves_warning_when_narrow() -> None:
+    renderer, calls = _make_header_renderer()
+    renderer.draw_top_header(
+        header_info=_make_header_info(host_source="a-very-long-host-list-name.txt"),
+        total_pages=1,
+        current_page=1,
+        scroll_indicator="",
+        updated="1m",
+        usable_width=65,
+        filtered_host_count=2,
+        freshness={
+            "host": {"status": "stale", "hosts_fresh": 7},
+            "tc": {"status": "no_data", "hosts_fresh": 0},
+        },
+    )
+    assert any(
+        text == " [freshness: host stale 7/10, tc no data]" and attr == 99
+        for _, _, text, attr in calls
+    )
+
+
 def test_draw_top_header_overrides_badge_replaces_inline_filter_label() -> None:
     renderer, calls = _make_header_renderer()
     info = _make_header_info(show_only_overrides=True)
