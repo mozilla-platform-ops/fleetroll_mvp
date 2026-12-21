@@ -139,6 +139,18 @@ def test_header_shows_running_activity_and_next_due_without_spinning_when_paused
     assert "RUNNING" not in stopped
 
 
+def test_running_header_cycles_through_braille_orbit():
+    frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    for index, character in enumerate(frames):
+        header = watcher_header(
+            NOW, [], paused=False, active=False, target=None, failure=None, frame=index
+        )
+        assert f"{character} RUNNING" in header
+    assert watcher_header(
+        NOW, [], paused=False, active=False, target=None, failure=None, frame=10
+    ) == (watcher_header(NOW, [], paused=False, active=False, target=None, failure=None, frame=0))
+
+
 def test_store_survives_restart_and_preserves_override_on_failure(tmp_path):
     path = tmp_path / "schedules.db"
     store = ScheduleStore(path)

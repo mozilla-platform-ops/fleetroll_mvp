@@ -13,6 +13,7 @@ LOGO = (
     " ▄▀▀ █▄░▄█ ▄▀█ █▀█ ▀█▀  █▀▀ ▄▀█ ▀█▀ █░█ █▀▀ █▀█",
     " ▄██ █░▀░█ █▀█ █▀▄ ░█░  █▄█ █▀█ ░█░ █▀█ ██▄ █▀▄",
 )
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,7 @@ def watcher_header(
         return f"{title}STOPPED · {failure}"
     if paused:
         return f"{title}|| PAUSING · current scan finishing" if active else f"{title}|| PAUSED"
-    spinner = "|/-\\"[frame % 4]
+    spinner = SPINNER[frame % len(SPINNER)]
     if active:
         name = (
             target[0]
