@@ -43,7 +43,7 @@ def test_bordered_panes_and_logo_on_large_terminal(tmp_path):
         session.wait_for("Events", timeout=10)
         session.wait_for("linux", timeout=10)
         frame = session.capture()
-        assert "█▀ █▄█" in frame
+        assert "▄▀▀ █▄░▄█" in frame
         assert "Space resume" in frame
         assert not (tmp_path / ".fleetroll" / "fleetroll.db").exists()
         session.send_keys("q")

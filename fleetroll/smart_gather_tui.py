@@ -8,9 +8,10 @@ from curses import error as curses_error
 from dataclasses import dataclass
 from datetime import datetime
 
+# FIGlet font: double_blocky (two rows).
 LOGO = (
-    "█▀ █▄█ ▄▀▄ █▀█ ▀█▀   ▄▀▀ ▄▀▄ ▀█▀ █░█ ██▀ █▀█",
-    "▄█ █░█ █▀█ █▀▄ ░█░   █▄█ █▀█ ░█░ █▀█ █▄▄ █▀▄",
+    " ▄▀▀ █▄░▄█ ▄▀█ █▀█ ▀█▀  █▀▀ ▄▀█ ▀█▀ █░█ █▀▀ █▀█",
+    " ▄██ █░▀░█ █▀█ █▀▄ ░█░  █▄█ █▀█ ░█░ █▀█ ██▄ █▀▄",
 )
 
 
