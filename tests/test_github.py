@@ -509,6 +509,20 @@ class TestDoGithubFetch:
         init_db(db_path)
         return db_path
 
+    def test_scoped_result_keeps_host_unknowns_separate_from_missing_artifacts(self, tmp_path):
+        db_path = self._make_db(tmp_path)
+        with (
+            patch("fleetroll.db.get_db_path", return_value=db_path),
+            patch("fleetroll.github.observed_override_shas", return_value=({"a" * 64}, 3)),
+            patch("fleetroll.github.missing_override_artifacts", return_value=2),
+            patch("fleetroll.github.collect_repo_branches", return_value={}),
+            patch("fleetroll.github.fetch_windows_pool_hashes", return_value={"pool": "hash"}),
+        ):
+            result = do_github_fetch(override_delay=True, quiet=True, scope_hosts=["a"])
+        assert result.unknown_scope == 5
+        assert result.unknown_overrides == 3
+        assert result.missing_artifacts == 2
+
     @patch("fleetroll.github.fetch_windows_pool_hashes", return_value={})
     @patch("fleetroll.github.fetch_branch_shas", return_value=[])
     @patch("fleetroll.github.collect_repo_branches", return_value={("owner", "repo"): {"main"}})

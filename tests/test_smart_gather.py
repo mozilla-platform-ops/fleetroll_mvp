@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fleetroll.smart_gather import (
+    GithubSummary,
     HostSchedule,
     Priority,
     ScanSummary,
@@ -236,11 +237,54 @@ def test_old_source_schedule_can_be_read_and_migrated(tmp_path):
         )
     readonly = ScheduleStore(path, read_only=True)
     assert readonly.get_source("linux", "tc", Priority.FOCUS).outcome is None
+    assert readonly.get_github_summary() is None
     readonly.close()
     writable = ScheduleStore(path)
     writable.record_source("linux", "tc", NOW, succeeded=False, outcome="partial")
     assert writable.get_source("linux", "tc", Priority.FOCUS).outcome == "partial"
     writable.close()
+
+
+def test_github_components_persist_and_unknown_attempt_replaces_stale_counts(tmp_path):
+    path = tmp_path / "schedule.db"
+    store = ScheduleStore(path)
+    summary = GithubSummary(4, 5, 335, 2, False)
+    store.record_source(
+        "all", "github", NOW, succeeded=False, outcome="partial", github_summary=summary
+    )
+    store.close()
+    store = ScheduleStore(path, read_only=True)
+    assert store.get_github_summary() == summary
+    assert store.get_source("all", "github", Priority.FOCUS).outcome == "partial"
+    store.close()
+    store = ScheduleStore(path)
+    store.record_source(
+        "all",
+        "github",
+        NOW + timedelta(minutes=10),
+        succeeded=False,
+        github_summary=GithubSummary(),
+    )
+    assert store.get_github_summary() == GithubSummary()
+    store.close()
+
+
+def test_github_summary_displays_unknown_and_healthy_pool_without_misleading_success():
+    from fleetroll.smart_gather_tui import github_dashboard_lines
+
+    unknown = " ".join(github_dashboard_lines(DashboardCell("failed"), 120, NOW))
+    assert "refs unknown" in unknown
+    assert "override coverage unknown" in unknown
+    assert "fetch failed" in unknown
+    assert "last attempt unknown" in unknown
+    healthy = " ".join(
+        github_dashboard_lines(
+            DashboardCell("ok", github_summary=GithubSummary(5, 5, 0, 0, True)), 120, NOW
+        )
+    )
+    assert "refs 5/5 fetched" in healthy
+    assert "0 overrides unknown" in healthy
+    assert "Windows pools" not in healthy
 
 
 def test_load_inventory_includes_unknown_hosts_and_rejects_cross_platform_duplicates(tmp_path):
@@ -431,18 +475,66 @@ def test_dashboard_uses_one_row_per_population_and_optional_last_age():
     rows = [
         DashboardRow(
             "linux",
-            DashboardCell("1/2 seen", NOW, NOW + timedelta(minutes=3)),
+            DashboardCell(
+                "1/2 seen", NOW, NOW + timedelta(minutes=3), observed=1, total=2, failing=1
+            ),
             DashboardCell("ok", NOW, NOW + timedelta(minutes=10)),
         )
     ]
     narrow = dashboard_lines(rows, 80, NOW + timedelta(minutes=1))
     wide = dashboard_lines(rows, 120, NOW + timedelta(minutes=1))
-    assert len(narrow) == len(wide) == 2
+    assert len(narrow) == 2
+    assert len(wide) == 3
     assert "LAST" not in narrow[0]
-    assert "LAST" in wide[0]
-    assert "linux" in wide[1]
-    assert "1/2 seen" in wide[1]
-    assert "ok" in wide[1]
+    assert "H-FREQ" in narrow[0]
+    assert "TC-FREQ" in narrow[0]
+    assert "TC-NXT" in narrow[0]
+    assert "HOST" in wide[0]
+    assert "TASKCLUSTER" in wide[0]
+    host_start = wide[1].index("OBSERVED")
+    tc_start = wide[1].index("STATUS")
+    assert wide[0][host_start] == "─"
+    assert wide[0][tc_start - 1] == " "
+    assert wide[0][tc_start] == "─"
+    assert wide[0].index("HOST") < tc_start
+    assert wide[0].index("TASKCLUSTER") > tc_start
+    assert "LAST" in wide[1]
+    assert wide[1].startswith("            OBSERVED")
+    assert narrow[0].startswith("        OBSERVED")
+    assert "linux" in wide[2]
+    assert "1/2" in wide[2]
+    assert "FAILING" in wide[1]
+    assert "ok" in wide[2]
+
+
+def test_github_has_separate_labeled_line_in_both_dashboard_layouts():
+    rows = [
+        DashboardRow("linux", DashboardCell("1/2 seen"), DashboardCell("ok")),
+        DashboardRow(
+            "github",
+            DashboardCell(
+                "partial",
+                NOW,
+                NOW + timedelta(minutes=3),
+                frequency="10m",
+                github_summary=GithubSummary(4, 5, 335, 2, False),
+            ),
+        ),
+    ]
+    for width in (80, 110):
+        lines = dashboard_lines(rows, width, NOW + timedelta(minutes=1))
+        github_index = next(i for i, line in enumerate(lines) if line.startswith("GitHub"))
+        assert lines[github_index - 1] == ""
+        rendered = " ".join(lines[github_index:])
+        assert "refs 4/5 fetched" in rendered
+        assert "335 overrides unknown" in rendered
+        assert "2 cached overrides missing" in rendered
+        assert "Windows pools failed" in rendered
+        assert any(line.lstrip().startswith("· normal every 10m") for line in lines[github_index:])
+        assert "normal every 10m" in rendered
+        assert "last attempt 1m ago" in rendered
+        assert "next attempt in 2m" in rendered
+        assert sum("linux" in line for line in lines) == 1
 
 
 def test_events_fill_space_after_dashboard_and_resize():
@@ -460,7 +552,13 @@ def test_events_fill_space_after_dashboard_and_resize():
 def test_dashboard_colors_status_cells_without_moving_columns(mocker):
     screen = mocker.Mock()
     screen.getmaxyx.return_value = (6, 81)
-    rows = [DashboardRow("linux", DashboardCell("1/2 seen 1 fail"), DashboardCell("ok"))]
+    rows = [
+        DashboardRow(
+            "linux",
+            DashboardCell("1/2 seen 1 fail", observed=1, total=2, failing=1),
+            DashboardCell("ok"),
+        )
+    ]
     lines = dashboard_lines(rows, 80, NOW)
     draw_screen(
         screen,
@@ -472,8 +570,8 @@ def test_dashboard_colors_status_cells_without_moving_columns(mocker):
         dashboard_rows=rows,
         cell_attrs={"failed": 2, "ok": 4},
     )
-    screen.addstr.assert_any_call(2, 10, "1/2 seen 1 fail", 2)
-    screen.addstr.assert_any_call(2, 44, "ok", 4)
+    screen.addstr.assert_any_call(2, 18, "1", 2)
+    screen.addstr.assert_any_call(2, 40, "ok", 4)
 
 
 def test_framed_dashboard_colors_follow_pane_offset(mocker):
@@ -481,7 +579,9 @@ def test_framed_dashboard_colors_follow_pane_offset(mocker):
     screen.getmaxyx.return_value = (20, 111)
     rows = [
         DashboardRow(
-            "linux", DashboardCell("1/2 seen 1 fail", severity="partial"), DashboardCell("ok")
+            "linux",
+            DashboardCell("1/2 seen 1 fail", severity="partial", observed=1, total=2, failing=1),
+            DashboardCell("ok"),
         )
     ]
     lines = dashboard_lines(rows, 106, NOW)
@@ -495,8 +595,27 @@ def test_framed_dashboard_colors_follow_pane_offset(mocker):
         dashboard_rows=rows,
         cell_attrs={"partial": 3, "ok": 4},
     )
-    screen.addstr.assert_any_call(4, 13, "1/2 seen 1 fail", 3)
-    screen.addstr.assert_any_call(4, 55, "ok", 4)
+    screen.addstr.assert_any_call(5, 24, "1", 3)
+    screen.addstr.assert_any_call(5, 52, "ok", 4)
+
+
+def test_github_status_color_tracks_its_separate_line_and_scroll(mocker):
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (20, 111)
+    rows = [
+        DashboardRow("linux", DashboardCell("ok"), DashboardCell("ok")),
+        DashboardRow("github", DashboardCell("partial", severity="partial")),
+    ]
+    draw_screen(
+        screen,
+        "RUNNING",
+        [],
+        ViewState(dashboard_scroll=1),
+        dashboard=dashboard_lines(rows, 106, NOW),
+        dashboard_rows=rows,
+        cell_attrs={"partial": 3},
+    )
+    screen.addstr.assert_any_call(6, 2, "GitHub", 3)
 
 
 def test_paused_header_highlights_state_without_painting_a_full_bar(mocker):
@@ -538,11 +657,11 @@ def test_running_spinner_has_its_own_color_without_a_status_background(mocker):
 
 
 @pytest.mark.parametrize(
-    ("screen_width", "host_col", "host_width", "tc_col", "tc_width"),
-    [(61, 8, 15, 37, 7), (81, 10, 18, 44, 10), (111, 11, 20, 53, 12)],
+    ("screen_width", "row", "failing_col", "tc_col", "tc_width"),
+    [(61, 2, 18, 40, 9), (81, 2, 18, 40, 9), (111, 3, 22, 50, 10)],
 )
 def test_dashboard_colors_full_visible_label_without_crossing_columns(
-    mocker, screen_width, host_col, host_width, tc_col, tc_width
+    mocker, screen_width, row, failing_col, tc_col, tc_width
 ):
     screen = mocker.Mock()
     screen.getmaxyx.return_value = (6, screen_width)
@@ -551,7 +670,7 @@ def test_dashboard_colors_full_visible_label_without_crossing_columns(
     rows = [
         DashboardRow(
             "linux",
-            DashboardCell(host_label, severity="partial"),
+            DashboardCell(host_label, severity="partial", observed=73, total=280, failing=27),
             DashboardCell(tc_label, severity="partial"),
         )
     ]
@@ -566,10 +685,8 @@ def test_dashboard_colors_full_visible_label_without_crossing_columns(
         dashboard_rows=rows,
         cell_attrs={"partial": 3},
     )
-    screen.addstr.assert_any_call(
-        2, host_col, dashboard_cell_label(rows[0].host, host_width, host=True), 3
-    )
-    screen.addstr.assert_any_call(2, tc_col, tc_label[:tc_width], 3)
+    screen.addstr.assert_any_call(row, failing_col, "27", 3)
+    screen.addstr.assert_any_call(row, tc_col, tc_label[:tc_width], 3)
 
 
 def test_compact_host_cell_keeps_failure_count():

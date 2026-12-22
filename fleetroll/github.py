@@ -38,6 +38,8 @@ class GithubFetchResult:
     pools_found: int = 0
     errors: tuple[str, ...] = ()
     unknown_scope: int = 0
+    unknown_overrides: int | None = None
+    missing_artifacts: int | None = None
 
 
 def _github_headers(token: str | None = None) -> dict[str, str]:
@@ -366,11 +368,12 @@ def do_github_fetch(
         # Collect repos and branches from overrides
         if not quiet:
             click.echo("Scanning overrides for GitHub repos/branches...")
-        override_shas, unknown_scope = (
+        override_shas, unknown_overrides = (
             observed_override_shas(db_conn, scope_hosts) if scope_hosts is not None else (None, 0)
         )
         repo_branches = collect_repo_branches(overrides_dir, override_shas=override_shas)
-        unknown_scope += missing_override_artifacts(overrides_dir, override_shas or set())
+        missing_artifacts = missing_override_artifacts(overrides_dir, override_shas or set())
+        unknown_scope = unknown_overrides + missing_artifacts
 
         if not quiet:
             click.echo(f"Found {len(repo_branches)} unique repo(s)")
@@ -478,6 +481,8 @@ def do_github_fetch(
             pools_found=pools_written,
             errors=tuple(errors),
             unknown_scope=unknown_scope,
+            unknown_overrides=unknown_overrides if scope_hosts is not None else None,
+            missing_artifacts=missing_artifacts if scope_hosts is not None else None,
         )
     finally:
         db_conn.close()

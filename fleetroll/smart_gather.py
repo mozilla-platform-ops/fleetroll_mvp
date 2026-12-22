@@ -33,6 +33,17 @@ class HostSchedule:
 
 
 @dataclass(frozen=True)
+class GithubSummary:
+    """Components of the latest GitHub attempt; None means not known."""
+
+    refs_found: int | None = None
+    refs_requested: int | None = None
+    unknown_overrides: int | None = None
+    missing_artifacts: int | None = None
+    pools_ok: bool | None = None
+
+
+@dataclass(frozen=True)
 class SchedulePolicy:
     focus_interval: timedelta = timedelta(minutes=10)
     override_interval: timedelta = timedelta(minutes=3)
@@ -215,6 +226,11 @@ class ScheduleStore:
             outcome TEXT,
             PRIMARY KEY (population, source)
         )""")
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS github_summary (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            refs_found INTEGER, refs_requested INTEGER, unknown_overrides INTEGER,
+            missing_artifacts INTEGER, pools_ok INTEGER
+        )""")
         if "outcome" not in {
             row[1] for row in self.conn.execute("PRAGMA table_info(source_schedule)")
         }:
@@ -300,6 +316,25 @@ class ScheduleStore:
             outcome=row[3],
         )
 
+    def get_github_summary(self) -> GithubSummary | None:
+        """Read the last component results, including from pre-migration databases."""
+        if (
+            self.conn is None
+            or not self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'github_summary'"
+            ).fetchone()
+        ):
+            return None
+        row = self.conn.execute(
+            "SELECT refs_found, refs_requested, unknown_overrides, missing_artifacts, pools_ok "
+            "FROM github_summary WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return GithubSummary(
+            row[0], row[1], row[2], row[3], None if row[4] is None else bool(row[4])
+        )
+
     def get_sources(
         self, populations: list[str], source: str, priority: Priority
     ) -> dict[str, HostSchedule]:
@@ -335,6 +370,7 @@ class ScheduleStore:
         *,
         succeeded: bool,
         outcome: str | None = None,
+        github_summary: GithubSummary | None = None,
     ) -> None:
         """Record an independently completed population/source attempt."""
         if self.conn is None:
@@ -362,6 +398,23 @@ class ScheduleStore:
                     succeeded,
                 ),
             )
+            if github_summary is not None:
+                self.conn.execute(
+                    """INSERT INTO github_summary
+                       (id, refs_found, refs_requested, unknown_overrides, missing_artifacts, pools_ok)
+                       VALUES (1, ?, ?, ?, ?, ?)
+                       ON CONFLICT(id) DO UPDATE SET
+                         refs_found = excluded.refs_found, refs_requested = excluded.refs_requested,
+                         unknown_overrides = excluded.unknown_overrides,
+                         missing_artifacts = excluded.missing_artifacts, pools_ok = excluded.pools_ok""",
+                    (
+                        github_summary.refs_found,
+                        github_summary.refs_requested,
+                        github_summary.unknown_overrides,
+                        github_summary.missing_artifacts,
+                        github_summary.pools_ok,
+                    ),
+                )
 
     def record_source_results(self, source: str, at: datetime, outcomes: dict[str, bool]) -> None:
         """Atomically record completed per-host source attempts."""

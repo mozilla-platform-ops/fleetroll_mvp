@@ -64,7 +64,14 @@ distinct color and the event log records pause and resume transitions. While
 running, the status animates and shows the current scan or the next due scan;
 the idle scheduler waits about a second between checks. The dashboard shows one
 row per platform with host and Taskcluster state and next due times, and a
-separate shared GitHub row. Wide terminals also show the most recent attempt age.
+separate shared GitHub status line. Wide terminals group columns under Host and
+Taskcluster and show the most recent attempt age; compact layouts use prefixed
+column names to distinguish the sources. Host observed and failing counts are
+separate and may overlap. The GitHub line reports fetched/requested refs,
+unknown host overrides, missing cached overrides, and Windows pool failures;
+it also labels the normal interval and last/next attempts. Component results
+persist with the scheduler, while older state without them remains unknown until
+the next GitHub scan.
 The host count represents hosts with at least one successful watcher observation,
 with current failures shown separately. Taskcluster status summarizes its
 individual host schedules. On short

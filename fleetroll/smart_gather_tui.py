@@ -7,6 +7,11 @@ from contextlib import suppress
 from curses import error as curses_error
 from dataclasses import dataclass
 from datetime import datetime
+from textwrap import wrap
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .smart_gather import GithubSummary
 
 # FIGlet font: double_blocky (two rows).
 LOGO = (
@@ -42,6 +47,10 @@ class DashboardCell:
     next: datetime | None = None
     severity: str | None = None
     frequency: str = "-"
+    observed: int | None = None
+    total: int | None = None
+    failing: int | None = None
+    github_summary: GithubSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -230,13 +239,34 @@ def dashboard_cell_label(cell: DashboardCell, width: int, *, host: bool = False)
     return label[:width]
 
 
+def dashboard_host_value(cell: DashboardCell, width: int) -> str:
+    if cell.label == "scanning":
+        return "scanning"[:width]
+    if cell.observed is not None and cell.total is not None:
+        return f"{cell.observed}/{cell.total}"[:width]
+    return dashboard_cell_label(cell, width, host=True)
+
+
+def dashboard_cell_kind(cell: DashboardCell) -> str:
+    label = cell.label.lower()
+    return cell.severity or (
+        "active"
+        if "partial" in label or label == "scanning"
+        else "failed"
+        if "fail" in label
+        else "ok"
+        if label == "ok"
+        else "unknown"
+    )
+
+
 def dashboard_lines(rows: Sequence[DashboardRow], width: int, now: datetime) -> list[str]:
-    """Render population rows, adding last-attempt ages on wide terminals."""
+    """Render platform rows and a separate GitHub status line."""
     widths, tc_index, wide = dashboard_columns(width)
     headings = (
-        ["POPULATION", "HOST", "FREQ", "LAST", "NEXT", "TC", "FREQ", "LAST", "NEXT"]
+        ["", "OBSERVED", "FAILING", "FREQ", "LAST", "NEXT", "STATUS", "FREQ", "LAST", "NEXT"]
         if wide
-        else ["GROUP", "HOST", "FREQ", "NEXT", "TC", "FREQ", "NEXT"]
+        else ["", "OBSERVED", "FAILING", "H-FREQ", "H-NEXT", "TC", "TC-FREQ", "TC-NXT"]
     )
 
     def line(fields: Sequence[str]) -> str:
@@ -244,15 +274,27 @@ def dashboard_lines(rows: Sequence[DashboardRow], width: int, now: datetime) -> 
             f"{value:<{size}.{size}}" for value, size in zip(fields, widths, strict=True)
         )[:width]
 
-    result = [line(headings)]
-    for row in rows:
+    result = []
+    if wide:
+        host_col = widths[0] + 1
+        tc_col = sum(widths[:tc_index]) + tc_index
+        host_heading = " HOST ".center(tc_col - host_col - 1, "─")
+        tc_width = sum(widths[tc_index:]) + len(widths[tc_index:]) - 1
+        tc_heading = " TASKCLUSTER ".center(tc_width, "─")
+        result.append(" " * host_col + host_heading + " " + tc_heading)
+    result.append(line(headings))
+    populations = [row for row in rows if row.population != "github"]
+    github_rows = [row for row in rows if row.population == "github"]
+    for row in populations:
         host = row.host
         tc = row.tc or DashboardCell("-")
-        host_label = dashboard_cell_label(host, widths[1], host=True)
+        host_label = dashboard_host_value(host, widths[1])
+        failing = str(host.failing) if host.failing is not None else "-"
         if wide:
             fields = [
                 row.population,
                 host_label,
+                failing,
                 host.frequency,
                 _age(host.last, now),
                 _age(host.next, now, future=True),
@@ -265,6 +307,7 @@ def dashboard_lines(rows: Sequence[DashboardRow], width: int, now: datetime) -> 
             fields = [
                 row.population,
                 host_label,
+                failing,
                 host.frequency,
                 _age(host.next, now, future=True),
                 tc.label,
@@ -272,16 +315,74 @@ def dashboard_lines(rows: Sequence[DashboardRow], width: int, now: datetime) -> 
                 _age(tc.next, now, future=True),
             ]
         result.append(line(fields))
+    if github_rows:
+        result.append("")
+        for row in github_rows:
+            result.extend(github_dashboard_lines(row.host, width, now))
+    return result
+
+
+def github_dashboard_lines(cell: DashboardCell, width: int, now: datetime) -> list[str]:
+    """Describe the last GitHub attempt without mixing different units."""
+    summary = cell.github_summary
+    if summary and summary.refs_found is not None and summary.refs_requested is not None:
+        refs = f"refs {summary.refs_found}/{summary.refs_requested} fetched"
+    else:
+        refs = "refs unknown"
+    parts = ["GitHub", refs]
+    if summary and summary.unknown_overrides is not None:
+        parts.append(f"{summary.unknown_overrides} overrides unknown")
+    else:
+        parts.append("override coverage unknown")
+    if summary and summary.missing_artifacts:
+        parts.append(f"{summary.missing_artifacts} cached overrides missing")
+    if summary and summary.pools_ok is False:
+        parts.append("Windows pools failed")
+    elif cell.label == "failed" and (not summary or summary.refs_requested is None):
+        parts.append("fetch failed")
+    last = _age(cell.last, now)
+    next_due = _age(cell.next, now, future=True)
+    schedule = (
+        f"· normal every {cell.frequency} · "
+        + (f"last attempt {last} ago" if cell.last else "last attempt unknown")
+        + " · "
+        + (
+            "next attempt unknown"
+            if cell.next is None
+            else "next attempt now"
+            if next_due == "now"
+            else f"next attempt in {next_due}"
+        )
+    )
+    safe_width = max(1, width)
+    indent = "         " if safe_width > 18 else ""
+    return [
+        *wrap(" · ".join(parts), width=safe_width, subsequent_indent=indent),
+        *wrap(schedule, width=safe_width, initial_indent=indent, subsequent_indent=indent),
+    ]
+
+
+def dashboard_row_indices(rows: Sequence[DashboardRow], width: int) -> list[int]:
+    """Map source rows to rendered rows, accounting for headings and the separator."""
+    header_count = 2 if dashboard_columns(width)[2] else 1
+    population_count = sum(row.population != "github" for row in rows)
+    population_index = github_index = 0
+    result = []
+    for row in rows:
+        if row.population == "github":
+            result.append(header_count + population_count + 1 + github_index)
+            github_index += 1
+        else:
+            result.append(header_count + population_index)
+            population_index += 1
     return result
 
 
 def dashboard_columns(width: int) -> tuple[list[int], int, bool]:
     """Return field widths and the TC field index for the current layout."""
     if width >= 96:
-        return [10, 20, 8, 5, 5, 12, 8, 5, 5], 5, True
-    if width >= 72:
-        return [9, 18, 8, 5, 10, 8, 5], 4, False
-    return [7, 15, 7, 4, 7, 7, 4], 4, False
+        return [11, 9, 7, 7, 5, 5, 10, 7, 5, 5], 6, True
+    return [7, 9, 7, 6, 6, 9, 7, 6], 5, False
 
 
 @dataclass
@@ -525,8 +626,10 @@ def draw_screen(
         x_offset = 2 if framed else 0
         widths, tc_index, _ = dashboard_columns(content_width)
         host_col = x_offset + widths[0] + 1
+        failing_col = host_col + widths[1] + 1
         tc_col = x_offset + sum(widths[:tc_index]) + tc_index
-        for index, item in enumerate(dashboard_rows, start=1):
+        row_indices = dashboard_row_indices(dashboard_rows, content_width)
+        for index, item in zip(row_indices, dashboard_rows, strict=True):
             row = dashboard_start + index - view.dashboard_scroll
             if (
                 not dashboard_start
@@ -538,35 +641,33 @@ def draw_screen(
                 )
             ):
                 continue
-            host_width = widths[1]
-            tc_width = widths[tc_index]
-            for col, cell, cell_width in (
-                (host_col, item.host, host_width),
-                (tc_col, item.tc, tc_width),
-            ):
-                if cell is None or col >= text_width:
-                    continue
-                label = cell.label.lower()
-                kind = cell.severity or (
-                    "active"
-                    if "partial" in label
-                    else "failed"
-                    if "fail" in label
-                    else "active"
-                    if label == "scanning"
-                    else "ok"
-                    if label == "ok"
-                    else "unknown"
-                )
+            host = item.host
+            if item.population == "github":
+                cells = [(x_offset, "GitHub", dashboard_cell_kind(host))]
+            else:
+                cells = []
+                if host.observed is None or host.total is None or host.label == "scanning":
+                    cells.append(
+                        (host_col, dashboard_host_value(host, widths[1]), dashboard_cell_kind(host))
+                    )
+                if host.failing:
+                    cells.append((failing_col, str(host.failing), dashboard_cell_kind(host)))
+                if item.tc is not None:
+                    cells.append(
+                        (
+                            tc_col,
+                            dashboard_cell_label(item.tc, widths[tc_index]),
+                            dashboard_cell_kind(item.tc),
+                        )
+                    )
+            for col, label, kind in cells:
                 attr = cell_attrs.get(kind)
                 if attr is not None:
                     with suppress(curses_error):
                         screen.addstr(
                             row,
                             col,
-                            dashboard_cell_label(cell, cell_width, host=col == host_col)[
-                                : min(text_width - col - (2 if framed else 0), cell_width)
-                            ],
+                            label[: max(0, text_width - col - (2 if framed else 0))],
                             attr,
                         )
     refresh_screen(screen)

@@ -20,6 +20,7 @@ from .commands.gather_host import cmd_host_audit_batch
 from .commands.gather_tc import cmd_tc_fetch
 from .github import do_github_fetch
 from .smart_gather import (
+    GithubSummary,
     Priority,
     ScanSummary,
     SchedulePolicy,
@@ -255,6 +256,9 @@ class Watcher:
                         if failures
                         else None,
                         frequency=host_frequency,
+                        observed=successes,
+                        total=len(hosts),
+                        failing=failures,
                     ),
                     DashboardCell(
                         tc_label,
@@ -294,6 +298,7 @@ class Watcher:
                     gh.last_attempt,
                     gh_decision.due_at,
                     frequency=interval_label(self.policy.focus_interval),
+                    github_summary=store.get_github_summary(),
                 ),
             )
         )
@@ -455,6 +460,7 @@ class Watcher:
         failed = 0
         warnings: tuple[str, ...] = ()
         tc_result = None
+        github_summary = GithubSummary() if source == "github" else None
         try:
             with capture_collector_output(output, diagnostics):
                 if source == "tc":
@@ -480,6 +486,14 @@ class Watcher:
                         ),
                     )
                     error = "; ".join(result.errors)
+                    if not result.skipped:
+                        github_summary = GithubSummary(
+                            result.branches_found,
+                            result.branches_requested,
+                            result.unknown_overrides,
+                            result.missing_artifacts,
+                            result.pools_found > 0,
+                        )
                     unknown = result.unknown_scope
                     attempted = result.branches_requested + 1  # Windows pool data is one source.
                     succeeded = result.branches_found + int(result.pools_found > 0)
@@ -516,6 +530,7 @@ class Watcher:
             source,
             end,
             succeeded=not error and not failed and (source == "github" or not unknown),
+            github_summary=github_summary,
             outcome=(
                 "partial"
                 if succeeded and (error or failed or unknown)

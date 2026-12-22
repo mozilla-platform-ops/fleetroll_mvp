@@ -288,6 +288,39 @@ def test_github_partial_fetch_is_reported_as_partial(tmp_path, monkeypatch, mock
     store.close()
 
 
+def test_github_component_results_survive_restart_and_reach_dashboard(
+    tmp_path, monkeypatch, mocker
+):
+    from fleetroll.github import GithubFetchResult
+    from fleetroll.smart_gather import GithubSummary
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    path = directory / "schedule.db"
+    watcher = Watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy())
+    mocker.patch(
+        "fleetroll.smart_gather_runtime.do_github_fetch",
+        return_value=GithubFetchResult(
+            skipped=False,
+            branches_requested=5,
+            branches_found=4,
+            pools_found=0,
+            errors=("missing branch", "No Windows pool data returned"),
+            unknown_scope=3,
+            unknown_overrides=2,
+            missing_artifacts=1,
+        ),
+    )
+    store = ScheduleStore(path)
+    watcher.source_scan(store, "all", "github", [])
+    store.close()
+    store = ScheduleStore(path)
+    watcher.update_dashboard(store, datetime.now(UTC))
+    assert watcher.dashboard[-1].host.github_summary == GithubSummary(4, 5, 2, 1, False)
+    store.close()
+
+
 def test_watcher_schedules_all_sources_without_network(tmp_path, monkeypatch, mocker):
     monkeypatch.setenv("HOME", str(tmp_path))
     watcher = Watcher({"linux": ["a"], "mac": ["b"]}, {"linux"}, SchedulePolicy())

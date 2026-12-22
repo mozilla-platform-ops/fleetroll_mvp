@@ -32,7 +32,10 @@ def tc_scan(args, **kwargs):
 
 runtime.cmd_host_audit_batch = hosts_scan
 runtime.cmd_tc_fetch = tc_scan
-runtime.do_github_fetch = lambda **kwargs: GithubFetchResult(skipped=False, pools_found=1)
+runtime.do_github_fetch = lambda **kwargs: GithubFetchResult(
+    skipped=False, branches_requested=5, branches_found=4, pools_found=1,
+    errors=("missing branch",), unknown_scope=3, unknown_overrides=3, missing_artifacts=0,
+)
 main()
 """)
     return (
@@ -43,15 +46,21 @@ main()
 
 def test_starts_running_with_dashboard_and_colored_status(tmp_path):
     command = mocked_command(tmp_path)
-    with TmuxSession(command, cols=110, rows=12, env={"HOME": str(tmp_path)}) as session:
+    with TmuxSession(command, cols=110, rows=14, env={"HOME": str(tmp_path)}) as session:
         assert session.wait_for("RUNNING", timeout=10)
         assert session.wait_for("linux", timeout=10)
         assert session.wait_for("FREQ", timeout=10)
+        assert session.wait_for("OBSERVED", timeout=10)
+        assert session.wait_for("FAILING", timeout=10)
         assert session.wait_for("Space pause", timeout=10)
         assert session.wait_for("Recent events", timeout=10)
         assert session.wait_until(lambda: (tmp_path / "host-scan-called").exists(), timeout=10)
         display = session.capture()
-        assert "github" in display
+        assert "GitHub" in display
+        assert "TASKCLUSTER" in display
+        assert any("GitHub" in line and "refs" in line for line in display.splitlines())
+        assert session.wait_for("refs 4/5 fetched", timeout=10)
+        assert session.wait_for("3 overrides unknown", timeout=10)
         assert "▄▀▀ █▄░▄█" in display.splitlines()[0]
         assert "RUNNING" in display.splitlines()[1]
         assert "next evaluation" not in display
@@ -77,7 +86,7 @@ def test_starts_running_with_dashboard_and_colored_status(tmp_path):
         session.send_keys("Escape")
         assert session.wait_for("Recent events", timeout=10)
         assert "linux" in session.capture()
-        assert "github" in session.capture()
+        assert "GitHub" in session.capture()
         session.send_keys("e")
         assert session.wait_for("EVENTS  |  FOLLOWING", timeout=10)
         session.send_keys("e")
@@ -99,11 +108,25 @@ def test_starts_running_with_dashboard_and_colored_status(tmp_path):
 def test_bordered_panes_and_logo_on_large_terminal(tmp_path):
     command = mocked_command(tmp_path)
     with TmuxSession(command, cols=110, rows=20, env={"HOME": str(tmp_path)}) as session:
-        assert session.wait_for("POPULATION", timeout=10)
+        assert session.wait_for("TASKCLUSTER", timeout=10)
         assert session.wait_for("Recent events", timeout=10)
         assert session.wait_for("linux", timeout=10)
         frame = session.capture()
         assert "▄▀▀ █▄░▄█" in frame
         assert "Space pause" in frame
         assert not (tmp_path / ".fleetroll" / "fleetroll.db").exists()
+        session.send_keys("q")
+
+
+def test_short_terminal_can_scroll_to_separated_github_line(tmp_path):
+    command = mocked_command(tmp_path)
+    with TmuxSession(command, cols=110, rows=12, env={"HOME": str(tmp_path)}) as session:
+        assert session.wait_for("linux", timeout=10)
+        session.send_keys("]")
+        assert session.wait_until(
+            lambda: any(
+                "GitHub" in line and "refs" in line for line in session.capture().splitlines()
+            ),
+            timeout=10,
+        )
         session.send_keys("q")
