@@ -16,6 +16,8 @@ Configuration selection follows the managed launch paths in ronin_puppet:
 - Running generic-worker/start-worker arguments take precedence, including
   `--config PATH`, `--config=PATH`, and runner positional configuration paths.
   Relative paths are rejected because their working directory is unknown.
+  The prototype `generic-worker-session-test` is selected only for its `run`
+  subcommand, not its session agent.
 - Shell-wrapper paths are fallback hints only when no running worker/runner
   executable supplies a configuration. Stale wrapper paths cannot override active
   selections; missing, unreadable, invalid, or unresolved active configurations

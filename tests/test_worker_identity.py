@@ -70,6 +70,23 @@ def test_collect_selected_config_only(tmp_path, os_type):
     assert result == {"status": "ok", "identity": IDENTITY}
 
 
+def test_session_test_run_selects_config_but_agent_does_not(tmp_path):
+    config = tmp_path / "worker.config"
+    config.write_text(json.dumps({**IDENTITY, "accessToken": "fake-sensitive-token"}))
+    agent = "/usr/local/bin/generic-worker-session-test launch-agent"
+    worker = f"/usr/local/bin/generic-worker-session-test run --config {config}"
+    assert collect([agent, worker], linux_root=tmp_path) == {"status": "ok", "identity": IDENTITY}
+    assert collect([agent], linux_root=tmp_path) == {"status": "missing"}
+    assert collect(["/usr/local/bin/generic-worker-session-test run"], linux_root=tmp_path) == {
+        "status": "unsupported_launch_config"
+    }
+    other = tmp_path / "other.config"
+    other.write_text(json.dumps({**IDENTITY, "workerType": "other-pool"}))
+    assert collect(
+        [worker, f"/usr/local/bin/generic-worker run --config {other}"], linux_root=tmp_path
+    ) == {"status": "ambiguous"}
+
+
 @pytest.mark.parametrize("launcher", ["start-worker", "worker-runner.sh"])
 def test_collect_runner_provider(tmp_path, launcher):
     config = tmp_path / "runner.yaml"

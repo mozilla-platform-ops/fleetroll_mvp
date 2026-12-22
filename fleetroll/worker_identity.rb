@@ -15,7 +15,10 @@ module FleetrollWorkerIdentity
     index = %w[sh bash dash].include?(File.basename(args.first || '')) ? 1 : 0
     return nil unless args[index]
 
-    index if File.basename(args[index]).match?(/\A(?:generic-worker(?:-simple|-multiuser)?|start-worker|run-generic-worker\.sh|run-start-worker\.sh|worker-runner\.sh)\z/)
+    name = File.basename(args[index])
+    return nil if name == 'generic-worker-session-test' && args[index + 1] != 'run'
+
+    index if name.match?(/\A(?:generic-worker(?:-simple|-multiuser|-session-test)?|start-worker|run-generic-worker\.sh|run-start-worker\.sh|worker-runner\.sh)\z/)
   end
 
   def self.config_from_args(args)
@@ -62,7 +65,7 @@ module FleetrollWorkerIdentity
         next unless index
 
         path = config_from_args(args)
-        active = File.basename(args[index]).match?(/\A(?:generic-worker(?:-simple|-multiuser)?|start-worker)\z/)
+        active = File.basename(args[index]).match?(/\A(?:generic-worker(?:-simple|-multiuser|-session-test)?|start-worker)\z/)
         # A running worker with an unresolvable config must not fall back to
         # a possibly stale wrapper or conventional path.
         unsupported = true if active && !path
