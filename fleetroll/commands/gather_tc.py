@@ -505,8 +505,43 @@ def match_workers_to_hosts(
     return records
 
 
+def apply_historical_identities(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    hosts: list[str],
+    observed_identities: dict[str, dict[str, str] | None],
+    *,
+    all_hosts: bool,
+) -> dict[str, dict[str, Any]]:
+    """Pin retained full identities for diagnostic queries, without inferring pools."""
+    from ..worker_history import IDENTITY_FIELDS, load_history, render_history
+    from .monitor.cache import ShaInfoCache
+
+    targets = hosts if all_hosts else [host for host in hosts if not observed_identities.get(host)]
+    cache = ShaInfoCache(db_path.parent / OVERRIDES_DIR_NAME, db_path.parent / "vault_yamls")
+    historical = {}
+    for start in range(0, len(targets), 400):
+        batch = targets[start : start + 400]
+        states = load_history(conn, hosts=batch)
+        for host in batch:
+            baseline = render_history(states.get(host), sha_cache=cache, now=datetime.now(UTC))
+            if not all_hosts and baseline["status"] != "present":
+                continue
+            historical[host] = baseline
+            observed_identities[host] = (
+                {field: baseline[key] for key, field in IDENTITY_FIELDS.items()}
+                if baseline["status"] == "present"
+                else None
+            )
+    return historical
+
+
 def cmd_tc_fetch(
-    args: TcFetchArgs, *, fetch_github: bool = True, raise_on_failure: bool = True
+    args: TcFetchArgs,
+    *,
+    fetch_github: bool = True,
+    raise_on_failure: bool = True,
+    use_retained_identity: bool = False,
 ) -> TcFetchResult:
     """Fetch TaskCluster worker data for hosts.
 
@@ -564,21 +599,13 @@ def cmd_tc_fetch(
         host_to_role = get_host_roles_bulk(set(hosts), db_conn)
         observed_identities = get_observed_identities(hosts, db_conn=db_conn)
         historical = {}
-        if use_historical:
-            from ..worker_history import IDENTITY_FIELDS, load_history, render_history
-            from .monitor.cache import ShaInfoCache
-
-            overrides = db_path.parent / OVERRIDES_DIR_NAME
-            cache = ShaInfoCache(overrides, db_path.parent / "vault_yamls")
-            states = load_history(db_conn, hosts=hosts)
-            for host in hosts:
-                baseline = render_history(states.get(host), sha_cache=cache, now=datetime.now(UTC))
-                historical[host] = baseline
-                observed_identities[host] = (
-                    {field: baseline[key] for key, field in IDENTITY_FIELDS.items()}
-                    if baseline["status"] == "present"
-                    else None
-                )
+        if use_historical or use_retained_identity:
+            historical = apply_historical_identities(
+                db_conn, db_path, hosts, observed_identities, all_hosts=use_historical
+            )
+            for host, baseline in historical.items():
+                if not use_historical:
+                    continue
                 if baseline["contradiction_status"] == "contradicted":
                     pool_mismatches += 1
                 elif baseline["contradiction_status"] != "none_known":
@@ -767,7 +794,7 @@ def cmd_tc_fetch(
         # Write worker records to SQLite
         for record in worker_records:
             host = record["host"]
-            if use_historical:
+            if host in historical:
                 record["resolution_source"] = "historical_worker_identity"
                 record["historical_baseline"] = historical[host]["provenance"]
             short_host = record["worker_id"]
@@ -806,7 +833,7 @@ def cmd_tc_fetch(
             ts=utc_now_iso(),
             started_ts=ts,
         ):
-            if use_historical:
+            if attempt["host"] in historical:
                 attempt["resolution_source"] = "historical_worker_identity"
                 attempt["historical_baseline"] = historical[attempt["host"]]["provenance"]
             insert_tc_lookup_attempt(db_conn, attempt)
@@ -851,6 +878,8 @@ def cmd_tc_fetch(
         resolution_warnings = []
         if unresolved_hosts:
             resolution_warnings.append(f"{unresolved_hosts} unresolved identities")
+        if use_retained_identity and not use_historical and historical:
+            resolution_warnings.append(f"{len(historical)} retained identities")
         if legacy_hosts:
             resolution_warnings.append(f"{legacy_hosts} legacy fallback(s)")
         if pool_mismatches:

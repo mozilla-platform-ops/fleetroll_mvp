@@ -1019,7 +1019,10 @@ def build_row_values(
         and lookup.get("successful_observation_ts") is not None
     )
     activity_known = result["freshness"]["tc_activity"]["state"] != "unknown"
-    if values["pp_match"] == "Y" and (not tc_fresh or not linked or not activity_known):
+    historical_lookup = lookup.get("resolution_source") == "historical_worker_identity"
+    if values["pp_match"] == "Y" and (
+        not tc_fresh or not linked or not activity_known or historical_lookup
+    ):
         source = record if record and record.get("ok") else last_ok
         observed = (source or {}).get("observed") or {}
         vault_mismatch = (

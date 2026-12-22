@@ -30,7 +30,12 @@ additional jitter is not yet implemented.
 
 Host, Taskcluster and GitHub schedules and failure state must be independent.
 Taskcluster continues when host collection fails; a newly discovered host
-may lack the identity needed for a useful lookup. GitHub collection deduplicates
+may lack the identity needed for a useful lookup. When current identity is
+unavailable, smart gather may query the last observed full worker identity and
+records its original provenance. Such a historical lookup does not prove the
+host's current identity or grant operational authority. When a newer current
+identity appears after an unresolved or historical lookup, it queues a prompt
+Taskcluster recheck. GitHub collection deduplicates
 repositories and branches and includes Windows pool data. Both collectors
 return structured results so partial failures remain visible and are retried.
 Taskcluster successes and failures have independent per-host schedules: a failed

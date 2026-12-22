@@ -19,7 +19,7 @@ from pathlib import Path
 from .cli_types import HostAuditArgs, TcFetchArgs
 from .commands.gather_host import cmd_host_audit_batch
 from .commands.gather_tc import cmd_tc_fetch
-from .db import get_db_path, get_latest_tc_lookup_attempts
+from .db import get_db_path, get_latest_host_observations, get_latest_tc_lookup_attempts
 from .github import do_github_fetch
 from .smart_gather import (
     GithubSummary,
@@ -123,6 +123,42 @@ def tc_recovery_candidates(
                     continue
                 if 0 <= delta < 2:
                     result.add(host)
+    return result
+
+
+def tc_identity_recheck_candidates(db_path: Path, hosts: list[str]) -> set[str]:
+    """Find newer current identities after unresolved or historical TC lookups."""
+    from .worker_history import collected_identity
+
+    if not db_path.exists():
+        return set()
+    result: set[str] = set()
+    with contextlib.closing(
+        sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    ) as conn:
+        conn.row_factory = sqlite3.Row
+        for start in range(0, len(hosts), 400):
+            batch = hosts[start : start + 400]
+            latest, _ = get_latest_host_observations(conn, batch)
+            attempts = get_latest_tc_lookup_attempts(conn, batch)
+            for host, attempt in attempts.items():
+                if not isinstance(attempt, dict):
+                    continue
+                record = latest.get(host) or {}
+                if not collected_identity(record) or not (
+                    attempt.get("status") == "identity_unresolved"
+                    or attempt.get("resolution_source") == "historical_worker_identity"
+                ):
+                    continue
+                try:
+                    host_time = datetime.fromisoformat(record["ts"])
+                    attempt_time = datetime.fromisoformat(
+                        attempt.get("started_ts") or attempt["ts"]
+                    )
+                    if host_time > attempt_time:
+                        result.add(host)
+                except (KeyError, TypeError, ValueError):
+                    continue
     return result
 
 
@@ -454,6 +490,10 @@ class Watcher:
             store.record(host, end, succeeded=ok, override_present=observed.get("override_present"))
             succeeded += int(ok)
             failed += int(not ok)
+        try:
+            self.tc_rechecks.update(tc_identity_recheck_candidates(get_db_path(), list(results)))
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            self.emit(f"{datetime.now(UTC).isoformat()} TC identity recheck unavailable: {exc}")
         # A collector failure before producing results should not turn into a
         # tight retry loop. This gate does not claim unattempted hosts were tried.
         store.record_source(platform, "host_batch", end, succeeded=not error and not unknown)
@@ -517,6 +557,7 @@ class Watcher:
                         TcFetchArgs(host=hosts[0], hosts=hosts, quiet=True, verbose=0),
                         fetch_github=False,
                         raise_on_failure=False,
+                        use_retained_identity=True,
                     )
                     attempted, succeeded, failed = tc.attempted, tc.collected, tc.failed
                     tc_result = tc
@@ -633,12 +674,18 @@ class Watcher:
             store = ScheduleStore(self.directory / "smart-gather.db")
             try:
                 self.tc_rechecks = tc_recovery_candidates(store, get_db_path(), self.inventories)
+                self.tc_rechecks.update(
+                    tc_identity_recheck_candidates(
+                        get_db_path(),
+                        [host for group in self.inventories.values() for host in group],
+                    )
+                )
             except (sqlite3.Error, OSError, ValueError) as exc:
                 self.emit(f"{datetime.now(UTC).isoformat()} TC recovery unavailable: {exc}")
             if self.tc_rechecks:
                 self.emit(
                     f"{datetime.now(UTC).isoformat()} TC recovery: "
-                    f"rechecking {len(self.tc_rechecks)} previously successful hosts"
+                    f"rechecking {len(self.tc_rechecks)} hosts with recovered TC evidence"
                 )
             refresh_at = time.monotonic() + 300
             while not self.stop.is_set():

@@ -455,6 +455,101 @@ def test_failed_audit_does_not_reuse_retained_complete_identity(tc_env, db_conn,
     assert attempt["identity"]["worker_id"] is None
 
 
+@pytest.mark.parametrize("latest_status", ["missing", "failed"])
+def test_smart_gather_uses_retained_identity_only_when_current_is_unavailable(
+    tc_env, db_conn, latest_status
+):
+    current = {**IDENTITY, "workerId": "current-worker"}
+    retained = {**IDENTITY, "workerId": "retained-worker"}
+    seed(db_conn, "current", identity=current)
+    seed(db_conn, "retained", identity=retained)
+    seed(db_conn, "unknown", status="missing", role="gecko_t_linux_talos")
+    latest = {"host": "retained", "ts": "2026-11-05T00:00:00Z", "ok": latest_status != "failed"}
+    if latest_status == "missing":
+        latest["observed"] = {"tc_worker_identity_status": "missing"}
+    insert_host_observation(db_conn, latest)
+    db_conn.commit()
+    tc_env.return_value = WorkerFetchResult(
+        workers=[worker(current), worker(retained)], status_errors=0
+    )
+    result = gather_tc.cmd_tc_fetch(
+        TcFetchArgs(
+            host="current", hosts=["current", "retained", "unknown"], verbose=0, quiet=True
+        ),
+        fetch_github=False,
+        raise_on_failure=False,
+        use_retained_identity=True,
+    )
+    assert result.successful_hosts == ("current", "retained")
+    assert result.failed_hosts == ("unknown",)
+    assert "1 retained identities" in result.warnings
+    assert tc_env.call_args.kwargs["worker_ids"] == set()
+    assert tc_env.call_args.kwargs["worker_identities"] == {
+        ("mdc1", "current-worker"),
+        ("mdc1", "retained-worker"),
+    }
+    attempts = get_latest_tc_lookup_attempts(db_conn, ["current", "retained", "unknown"])
+    assert attempts["current"]["resolution_source"] == "host_configuration"
+    assert attempts["retained"]["resolution_source"] == "historical_worker_identity"
+    assert attempts["retained"]["historical_baseline"]["observation_ts"] == NEW_TS
+    assert attempts["unknown"]["status"] == "identity_unresolved"
+    records = get_latest_tc_workers(db_conn, ["current", "retained"])
+    assert records["retained"]["historical_baseline"] == attempts["retained"]["historical_baseline"]
+    assert "historical_baseline" not in records["current"]
+
+
+def test_smart_gather_retained_identity_not_found_keeps_prior_tc_observation(tc_env, db_conn):
+    seed(db_conn, "host.example.com")
+    insert_host_observation(
+        db_conn,
+        {
+            "host": "host.example.com",
+            "ts": "2026-11-05T00:00:00Z",
+            "ok": True,
+            "observed": {"tc_worker_identity_status": "missing"},
+        },
+    )
+    db_conn.commit()
+    tc_env.return_value = WorkerFetchResult(workers=[], status_errors=0)
+    result = gather_tc.cmd_tc_fetch(
+        TcFetchArgs(host="host.example.com", verbose=0, quiet=True),
+        fetch_github=False,
+        raise_on_failure=False,
+        use_retained_identity=True,
+    )
+    assert result.failed_hosts == ("host.example.com",)
+    attempt = get_latest_tc_lookup_attempts(db_conn, ["host.example.com"])["host.example.com"]
+    assert attempt["status"] == "worker_missing"
+    assert attempt["resolution_source"] == "historical_worker_identity"
+    assert get_latest_tc_workers(db_conn, ["host.example.com"])["host.example.com"]["ts"] == OLD_TS
+
+
+def test_historical_tc_lookup_does_not_claim_current_healthy_status(mocker):
+    from fleetroll.commands.monitor.data import build_row_values
+
+    mocker.patch(
+        "fleetroll.commands.monitor.data._build_legacy_row_values",
+        side_effect=lambda *_args, **_kwargs: {"pp_match": "Y", "healthy": "Y"},
+    )
+    mocker.patch("fleetroll.commands.monitor.data.verification_row_values", return_value={})
+    mocker.patch("fleetroll.commands.monitor.data.vault_checksum_match", return_value="Y")
+    provenance = {
+        "lookup_status": "success",
+        "successful_observation_ts": NEW_TS,
+        "resolution_source": "historical_worker_identity",
+    }
+    verification = {
+        "freshness": {"tc_observation": {"state": "fresh"}, "tc_activity": {"state": "fresh"}},
+        "components": {"tc_lookup": {"provenance": provenance}},
+    }
+    record = {"ok": True, "observed": {"os_type": "Linux"}}
+    row = build_row_values("host", record, tc_data={"ts": NEW_TS}, verification=verification)
+    assert row["healthy"] == "-"
+    provenance["resolution_source"] = "host_configuration"
+    row = build_row_values("host", record, tc_data={"ts": NEW_TS}, verification=verification)
+    assert row["healthy"] == "Y"
+
+
 @pytest.mark.parametrize("failure", [None, "missing", "api", "task", "ambiguous"])
 def test_historical_lookup_while_ssh_fails(tc_env, db_conn, failure):
     seed(db_conn, "host.example.com")

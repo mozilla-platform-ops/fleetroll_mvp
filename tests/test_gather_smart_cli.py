@@ -20,6 +20,7 @@ from fleetroll.smart_gather_runtime import (
     capture_collector_output,
     hidden_cursor,
     run_watcher,
+    tc_identity_recheck_candidates,
     tc_recovery_candidates,
 )
 
@@ -281,6 +282,129 @@ def test_tc_recovery_rechecks_only_matching_successes_without_inventing_success(
         state, state.last_attempt, watcher.policy
     ).due_at == state.last_attempt + timedelta(minutes=10)
     assert store.get_source("failed", "tc_host", Priority.FOCUS).consecutive_failures == 5
+    store.close()
+
+
+def test_current_identity_rechecks_only_newer_unresolved_or_historical_lookups(tmp_path):
+    from fleetroll.db import (
+        get_connection,
+        init_db,
+        insert_host_observation,
+        insert_tc_lookup_attempt,
+    )
+
+    db_path = tmp_path / "fleetroll.db"
+    init_db(db_path)
+    conn = get_connection(db_path)
+    base = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
+    identity = {
+        "provisionerId": "releng-hardware",
+        "workerType": "linux",
+        "workerGroup": "mdc1",
+        "workerId": "worker",
+    }
+    cases = (
+        ("unresolved", "identity_unresolved", "unknown", True, True),
+        ("historical", "success", "historical_worker_identity", True, True),
+        ("old-host", "identity_unresolved", "unknown", False, True),
+        ("pool-error", "pool_query_failed", "host_configuration", True, True),
+        ("missing", "identity_unresolved", "unknown", True, False),
+    )
+    for host, status, source, newer, valid in cases:
+        host_time = base + timedelta(minutes=1 if newer else -1)
+        insert_host_observation(
+            conn,
+            {
+                "host": host,
+                "ts": host_time.isoformat(),
+                "ok": True,
+                "observed": {
+                    "tc_worker_identity_status": "ok" if valid else "missing",
+                    "tc_worker_identity": identity if valid else None,
+                },
+            },
+        )
+        insert_tc_lookup_attempt(
+            conn,
+            {"host": host, "ts": base.isoformat(), "status": status, "resolution_source": source},
+        )
+    insert_host_observation(
+        conn,
+        {
+            "host": "during-scan",
+            "ts": (base + timedelta(seconds=30)).isoformat(),
+            "ok": True,
+            "observed": {"tc_worker_identity_status": "ok", "tc_worker_identity": identity},
+        },
+    )
+    insert_tc_lookup_attempt(
+        conn,
+        {
+            "host": "during-scan",
+            "started_ts": base.isoformat(),
+            "ts": (base + timedelta(minutes=1)).isoformat(),
+            "status": "success",
+            "resolution_source": "historical_worker_identity",
+        },
+    )
+    conn.commit()
+    conn.close()
+    assert tc_identity_recheck_candidates(
+        db_path, [*(case[0] for case in cases), "during-scan"]
+    ) == {
+        "unresolved",
+        "historical",
+        "during-scan",
+    }
+
+
+def test_host_scan_queues_tc_when_current_identity_recovers(tmp_path, monkeypatch, mocker):
+    from fleetroll.db import (
+        get_connection,
+        init_db,
+        insert_host_observation,
+        insert_tc_lookup_attempt,
+    )
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    db_path = directory / "fleetroll.db"
+    init_db(db_path)
+    at = datetime.now(UTC) - timedelta(minutes=1)
+    conn = get_connection(db_path)
+    insert_tc_lookup_attempt(
+        conn, {"host": "a", "ts": at.isoformat(), "status": "identity_unresolved"}
+    )
+    conn.commit()
+    conn.close()
+    identity = {
+        "provisionerId": "releng-hardware",
+        "workerType": "linux",
+        "workerGroup": "mdc1",
+        "workerId": "a",
+    }
+    observation = {
+        "host": "a",
+        "ts": datetime.now(UTC).isoformat(),
+        "ok": True,
+        "observed": {"tc_worker_identity_status": "ok", "tc_worker_identity": identity},
+    }
+
+    def collect(*_args, **_kwargs):
+        conn = get_connection(db_path)
+        insert_host_observation(conn, observation)
+        conn.commit()
+        conn.close()
+        return {"results": [observation]}
+
+    mocker.patch("fleetroll.smart_gather_runtime.cmd_host_audit_batch", side_effect=collect)
+    store = ScheduleStore(directory / "schedule.db")
+    store.record_source_results("tc_host", at, {"a": False})
+    watcher = Watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy())
+    watcher.host_scan(store, "linux", ["a"])
+    assert watcher.tc_rechecks == {"a"}
+    assert watcher.due_tc_hosts(store, "linux", ["a"], Priority.FOCUS, datetime.now(UTC)) == ["a"]
     store.close()
 
 

@@ -148,6 +148,11 @@ The attempt includes:
 - `resolution_source`: `host_configuration`, `historical_worker_identity`, `legacy_override`, `legacy_role`,
   or `unknown`. This describes the query's resolution method, not Puppet intent.
   A failed host audit blocks legacy fallback even if older role data exists.
+- Smart gather may query a retained full identity when the current identity is
+  unavailable. Such attempts use `historical_worker_identity` and include
+  `historical_baseline` with the original identity and observation timestamp;
+  they do not establish the host's current identity, assert current `HEALTHY`,
+  or grant operation authority.
 - `status` and a concise `error` from fixed messages. Raw API exceptions,
   credential values, and URLs are not persisted in attempt errors.
 - `successful_observation_ts`: the worker observation timestamp written by this
