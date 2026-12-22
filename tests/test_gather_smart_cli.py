@@ -111,7 +111,7 @@ def test_host_scan_records_results_and_leaves_missing_hosts_due(tmp_path, monkey
     watcher.host_scan(store, "linux", ["a", "b"])
     assert store.get("a", Priority.FOCUS).override_present is True
     assert store.get("b", Priority.FOCUS).last_attempt is None
-    assert "attempted=2 ok=1 failed=0 unknown=1" in watcher.events[0]
+    assert "1/2 ok 1 unknown" in watcher.events[0]
     store.close()
 
 
@@ -126,7 +126,7 @@ def test_tc_scan_reports_partial_counts_and_schedules_retry(tmp_path, monkeypatc
         return_value=TcFetchResult(2, 1, 1, 0, 0, ()),
     )
     watcher.source_scan(store, "linux", "tc", ["a", "b"])
-    assert "linux tc partial attempted=2 ok=1 failed=1 unknown=0" in watcher.events[0]
+    assert "linux tc partial 1/2 ok 1 fail" in watcher.events[0]
     assert store.get_source("linux", "tc", Priority.FOCUS).consecutive_failures == 1
     assert store.get_source("linux", "tc", Priority.FOCUS).outcome == "partial"
     store.close()
@@ -173,7 +173,7 @@ def test_github_warning_is_saved_without_corrupting_screen(tmp_path, monkeypatch
     try:
         watcher.source_scan(store, "all", "github", [])
         assert "repository unavailable" in (directory / "smart-gather-errors.log").read_text()
-        assert "details=" in watcher.events[0]
+        assert "details" in watcher.events[0]
         assert "repository unavailable" not in capsys.readouterr().err
     finally:
         logger.removeHandler(handler)
@@ -199,7 +199,7 @@ def test_github_partial_fetch_is_reported_as_partial(tmp_path, monkeypatch, mock
         ),
     )
     watcher.source_scan(store, "all", "github", [])
-    assert "github partial attempted=3 ok=2 failed=1" in watcher.events[0]
+    assert "github partial 2/3 ok 1 fail" in watcher.events[0]
     watcher.update_dashboard(store, datetime.now(UTC))
     assert watcher.dashboard[-1].host.label == "partial"
     store.close()
@@ -267,6 +267,24 @@ def test_headless_watcher_prints_event_lines(tmp_path, monkeypatch, mocker, caps
     assert capsys.readouterr().out == "linux host ok attempted=1\n"
 
 
+def test_noninteractive_scan_keeps_full_log_format(tmp_path, monkeypatch, mocker, capsys):
+    from fleetroll.github import GithubFetchResult
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    store = ScheduleStore(directory / "schedule.db")
+    watcher = Watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy(), print_events=True)
+    mocker.patch(
+        "fleetroll.smart_gather_runtime.do_github_fetch",
+        return_value=GithubFetchResult(skipped=False, pools_found=1),
+    )
+    watcher.source_scan(store, "all", "github", [])
+    assert "attempted=1 ok=1 failed=0 unknown=0" in capsys.readouterr().out
+    assert "github ok 1/1 ok" in watcher.events[0]
+    store.close()
+
+
 def test_paused_watcher_does_not_start_collection_until_resumed(tmp_path, monkeypatch, mocker):
     monkeypatch.setenv("HOME", str(tmp_path))
     watcher = Watcher({"linux": ["a"]}, {"linux"}, SchedulePolicy(), start_paused=True)
@@ -332,4 +350,40 @@ def test_dashboard_uses_persisted_host_and_source_results(tmp_path, monkeypatch)
     assert linux.tc is not None
     assert linux.tc.label == "failed"
     assert github.host.label == "unknown"
+    store.close()
+
+
+def test_schedule_details_cover_all_populations_and_actual_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = ScheduleStore(tmp_path / "schedule.db")
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    store.record("a", now - timedelta(minutes=3), succeeded=True, override_present=True)
+    store.record("a", now - timedelta(minutes=1), succeeded=False)
+    for minute in (3, 2, 1):
+        store.record_source(
+            "linux", "tc", now - timedelta(minutes=minute), succeeded=False, outcome="partial"
+        )
+    policy = SchedulePolicy(infrequent_interval=timedelta(days=3))
+    watcher = Watcher(
+        {"linux": ["a", "b"], "mac": ["c"], "windows": ["d"]}, {"linux"}, policy, start_paused=True
+    )
+    watcher.update_dashboard(store, now)
+    details = {(row.population, row.source): row for row in watcher.schedule_details}
+    assert set(details) == {
+        ("linux", "host"),
+        ("linux", "tc"),
+        ("mac", "host"),
+        ("mac", "tc"),
+        ("windows", "host"),
+        ("windows", "tc"),
+        ("github", "refs"),
+    }
+    assert details[("linux", "host")].normal == "10m"
+    assert details[("linux", "host")].override == "3m"
+    assert details[("linux", "tc")].state == "partial (retry 40m)"
+    assert details[("mac", "host")].normal == "3d"
+    assert watcher.dashboard[0].host.frequency == "mixed"
+    assert watcher.dashboard[1].host.frequency == "3d"
+    linux = watcher.coverage[0]
+    assert (linux.observed, linux.failing, linux.never_observed, linux.due) == (1, 1, 1, 1)
     store.close()

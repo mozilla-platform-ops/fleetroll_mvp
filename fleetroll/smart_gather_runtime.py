@@ -12,7 +12,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .cli_types import HostAuditArgs, TcFetchArgs
@@ -24,6 +24,7 @@ from .smart_gather import (
     ScanSummary,
     SchedulePolicy,
     ScheduleStore,
+    format_compact_scan_summary,
     format_scan_summary,
     load_inventories,
     schedule_host,
@@ -31,11 +32,24 @@ from .smart_gather import (
 from .smart_gather_tui import (
     DashboardCell,
     DashboardRow,
+    HostCoverage,
+    ScheduleDetail,
     ViewState,
     dashboard_lines,
+    draw_schedule_screen,
     draw_screen,
+    schedule_detail_lines,
     watcher_header,
 )
+
+
+def interval_label(interval: timedelta) -> str:
+    """Render an interval without rounding away configured precision."""
+    seconds = int(interval.total_seconds())
+    for unit, divisor in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= divisor and seconds % divisor == 0:
+            return f"{seconds // divisor}{unit}"
+    return f"{seconds}s"
 
 
 @contextlib.contextmanager
@@ -94,6 +108,8 @@ class Watcher:
         self.active_scan = False
         self.active_target: tuple[str, str] | None = None
         self.dashboard: list[DashboardRow] = []
+        self.schedule_details: list[ScheduleDetail] = []
+        self.coverage: list[HostCoverage] = []
         self.directory = Path.home() / ".fleetroll"
 
     def toggle_pause(self) -> None:
@@ -129,6 +145,8 @@ class Watcher:
 
     def update_dashboard(self, store: ScheduleStore, now: datetime) -> None:
         rows = []
+        details = []
+        coverage = []
         for platform, hosts in self.inventories.items():
             priority = Priority.FOCUS if platform in self.focused else Priority.INFREQUENT
             states = [store.get(host, priority) for host in hosts]
@@ -141,6 +159,54 @@ class Watcher:
             )
             if gate.reason == "failure backoff":
                 next_host = max(next_host, gate.due_at)
+            normal = (
+                self.policy.focus_interval
+                if priority is Priority.FOCUS
+                else self.policy.infrequent_interval
+            )
+            retry_cap = (
+                min(self.policy.retry_max, self.policy.infrequent_interval)
+                if priority is Priority.INFREQUENT
+                else self.policy.retry_max
+            )
+            retry = f"{interval_label(min(self.policy.retry_initial, retry_cap))}-{interval_label(retry_cap)}"
+            override = (
+                interval_label(self.policy.override_interval) if priority is Priority.FOCUS else "-"
+            )
+            host_frequency = "mixed" if priority is Priority.FOCUS else interval_label(normal)
+            due_count = (
+                sum(schedule_host(state, now, self.policy).due_at <= now for state in states)
+                if gate.reason != "failure backoff" or gate.due_at <= now
+                else 0
+            )
+            coverage.append(
+                HostCoverage(
+                    platform, successes, len(hosts), failures, len(hosts) - successes, due_count
+                )
+            )
+            host_state = (
+                "unknown"
+                if not attempts
+                else "mixed"
+                if failures and failures < len(hosts)
+                else "failed"
+                if failures
+                else "incomplete"
+                if successes < len(hosts)
+                else "ok"
+            )
+            details.append(
+                ScheduleDetail(
+                    platform,
+                    "host",
+                    interval_label(normal),
+                    override,
+                    retry,
+                    max(attempts) if attempts else None,
+                    next_host,
+                    host_state,
+                )
+            )
             label = f"{successes}/{len(hosts)} seen"
             if failures:
                 label += f" {failures} fail"
@@ -149,6 +215,22 @@ class Watcher:
                 "unknown"
                 if tc.last_attempt is None
                 else tc.outcome or ("failed" if tc.consecutive_failures else "ok")
+            )
+            tc_decision = schedule_host(tc, now, self.policy)
+            tc_state = tc_label
+            if tc.consecutive_failures and tc.last_attempt:
+                tc_state += f" (retry {interval_label(tc_decision.due_at - tc.last_attempt)})"
+            details.append(
+                ScheduleDetail(
+                    platform,
+                    "tc",
+                    interval_label(normal),
+                    "-",
+                    retry,
+                    tc.last_attempt,
+                    tc_decision.due_at,
+                    tc_state,
+                )
             )
             rows.append(
                 DashboardRow(
@@ -160,9 +242,13 @@ class Watcher:
                         severity=("partial" if failures < len(hosts) else "failed")
                         if failures
                         else None,
+                        frequency=host_frequency,
                     ),
                     DashboardCell(
-                        tc_label, tc.last_attempt, schedule_host(tc, now, self.policy).due_at
+                        tc_label,
+                        tc.last_attempt,
+                        tc_decision.due_at,
+                        frequency=interval_label(normal),
                     ),
                 )
             )
@@ -172,23 +258,54 @@ class Watcher:
             if gh.last_attempt is None
             else gh.outcome or ("failed" if gh.consecutive_failures else "ok")
         )
+        gh_decision = schedule_host(gh, now, self.policy)
+        gh_state = gh_label
+        if gh.consecutive_failures and gh.last_attempt:
+            gh_state += f" (retry {interval_label(gh_decision.due_at - gh.last_attempt)})"
+        details.append(
+            ScheduleDetail(
+                "github",
+                "refs",
+                interval_label(self.policy.focus_interval),
+                "-",
+                f"{interval_label(self.policy.retry_initial)}-{interval_label(self.policy.retry_max)}",
+                gh.last_attempt,
+                gh_decision.due_at,
+                gh_state,
+            )
+        )
         rows.append(
             DashboardRow(
                 "github",
                 DashboardCell(
-                    gh_label, gh.last_attempt, schedule_host(gh, now, self.policy).due_at
+                    gh_label,
+                    gh.last_attempt,
+                    gh_decision.due_at,
+                    frequency=interval_label(self.policy.focus_interval),
                 ),
             )
         )
         with self.lock:
             self.dashboard = rows
+            self.schedule_details = details
+            self.coverage = coverage
 
-    def emit(self, line: str) -> None:
+    def emit(self, line: str, *, display: str | None = None) -> None:
+        if display is None:
+            timestamp, separator, message = line.partition(" ")
+            try:
+                if separator:
+                    display = f"{datetime.fromisoformat(timestamp).astimezone():%H:%M:%S} {message}"
+            except ValueError:
+                pass
         with self.lock:
-            self.events.append(line)
+            self.events.append(display if display is not None else line)
             self.event_sequence += 1
         if self.print_events:
             print(line, flush=True)
+
+    def emit_scan(self, summary: ScanSummary) -> None:
+        self.emit(format_scan_summary(summary), display=format_compact_scan_summary(summary))
 
     def details(self, message: str) -> str | None:
         if not message.strip():
@@ -261,21 +378,19 @@ class Watcher:
                     store.get_source(platform, "host_batch", priority), end, self.policy
                 ).due_at,
             )
-        self.emit(
-            format_scan_summary(
-                ScanSummary(
-                    end,
-                    platform,
-                    "host",
-                    len(hosts),
-                    succeeded,
-                    failed,
-                    unknown,
-                    end - start,
-                    next_due=next_due,
-                    details=detail,
-                    problem=bool(error),
-                )
+        self.emit_scan(
+            ScanSummary(
+                end,
+                platform,
+                "host",
+                len(hosts),
+                succeeded,
+                failed,
+                unknown,
+                end - start,
+                next_due=next_due,
+                details=detail,
+                problem=bool(error),
             )
         )
 
@@ -352,21 +467,19 @@ class Watcher:
         next_due = schedule_host(
             store.get_source(population, source, priority), end, self.policy
         ).due_at
-        self.emit(
-            format_scan_summary(
-                ScanSummary(
-                    end,
-                    population,
-                    source,
-                    attempted,
-                    succeeded,
-                    failed,
-                    unknown,
-                    end - start,
-                    next_due=next_due,
-                    details=detail,
-                    problem=bool(error),
-                )
+        self.emit_scan(
+            ScanSummary(
+                end,
+                population,
+                source,
+                attempted,
+                succeeded,
+                failed,
+                unknown,
+                end - start,
+                next_due=next_due,
+                details=detail,
+                problem=bool(error),
             )
         )
 
@@ -435,6 +548,56 @@ class Watcher:
                 store.close()
 
 
+def schedule_view_key(key: int, vertical: int, horizontal: int) -> tuple[bool, int, int, bool]:
+    """Handle navigation in the schedule view; return open, offsets and quit."""
+    if key == 27:
+        return False, vertical, horizontal, False
+    if key in (ord("q"), ord("Q")):
+        return True, vertical, horizontal, True
+    if key in (curses.KEY_UP, ord("k")):
+        vertical = max(0, vertical - 1)
+    elif key in (curses.KEY_DOWN, ord("j")):
+        vertical += 1
+    elif key == curses.KEY_LEFT:
+        horizontal = max(0, horizontal - 4)
+    elif key == curses.KEY_RIGHT:
+        horizontal += 4
+    return True, vertical, horizontal, False
+
+
+def initialize_colors() -> tuple[int, int, int, int, dict[str, int]]:
+    """Initialize the TUI palette, retaining readable monochrome fallbacks."""
+    bar_attr = curses.A_REVERSE
+    paused_attr = curses.A_REVERSE | curses.A_BOLD
+    logo_attr = accent_attr = curses.A_BOLD
+    cell_attrs: dict[str, int] = {}
+    with contextlib.suppress(curses.error):
+        if curses.has_colors():
+            curses.start_color()
+            background = curses.COLOR_BLACK
+            with contextlib.suppress(curses.error):
+                curses.use_default_colors()
+                background = -1
+            curses.init_pair(1, curses.COLOR_BLACK, curses.COLOR_CYAN)
+            curses.init_pair(2, curses.COLOR_RED, background)
+            curses.init_pair(3, curses.COLOR_YELLOW, background)
+            curses.init_pair(4, curses.COLOR_GREEN, background)
+            curses.init_pair(5, curses.COLOR_BLACK, curses.COLOR_YELLOW)
+            curses.init_pair(6, curses.COLOR_MAGENTA, background)
+            curses.init_pair(7, curses.COLOR_CYAN, background)
+            bar_attr = curses.color_pair(1) | curses.A_BOLD
+            paused_attr = curses.color_pair(5) | curses.A_BOLD
+            logo_attr = curses.color_pair(6) | curses.A_BOLD
+            accent_attr = curses.color_pair(7) | curses.A_BOLD
+            cell_attrs = {
+                "failed": curses.color_pair(2) | curses.A_BOLD,
+                "active": curses.color_pair(3) | curses.A_BOLD,
+                "partial": curses.color_pair(3) | curses.A_BOLD,
+                "ok": curses.color_pair(4),
+            }
+    return bar_attr, paused_attr, logo_attr, accent_attr, cell_attrs
+
+
 def run_watcher(
     inventories: dict[str, list[str]],
     focused: set[str],
@@ -462,39 +625,13 @@ def run_watcher(
 
         def screen_loop(screen) -> None:
             screen.timeout(200)
-            bar_attr = curses.A_REVERSE
-            paused_attr = curses.A_REVERSE | curses.A_BOLD
-            logo_attr = curses.A_BOLD
-            accent_attr = curses.A_BOLD
-            cell_attrs = {}
-            with contextlib.suppress(curses.error):
-                if curses.has_colors():
-                    curses.start_color()
-                    background = curses.COLOR_BLACK
-                    with contextlib.suppress(curses.error):
-                        curses.use_default_colors()
-                        background = -1
-                    curses.init_pair(1, curses.COLOR_BLACK, curses.COLOR_CYAN)
-                    curses.init_pair(2, curses.COLOR_RED, background)
-                    curses.init_pair(3, curses.COLOR_YELLOW, background)
-                    curses.init_pair(4, curses.COLOR_GREEN, background)
-                    curses.init_pair(5, curses.COLOR_BLACK, curses.COLOR_YELLOW)
-                    curses.init_pair(6, curses.COLOR_MAGENTA, background)
-                    curses.init_pair(7, curses.COLOR_CYAN, background)
-                    bar_attr = curses.color_pair(1) | curses.A_BOLD
-                    paused_attr = curses.color_pair(5) | curses.A_BOLD
-                    logo_attr = curses.color_pair(6) | curses.A_BOLD
-                    accent_attr = curses.color_pair(7) | curses.A_BOLD
-                    cell_attrs = {
-                        "failed": curses.color_pair(2) | curses.A_BOLD,
-                        "active": curses.color_pair(3) | curses.A_BOLD,
-                        "partial": curses.color_pair(3) | curses.A_BOLD,
-                        "ok": curses.color_pair(4),
-                    }
+            bar_attr, paused_attr, logo_attr, accent_attr, cell_attrs = initialize_colors()
             worker = threading.Thread(target=watcher.run, daemon=True)
             watcher.emit(f"{datetime.now(UTC).isoformat()} watcher paused · Space to resume")
             worker.start()
             view = ViewState()
+            schedule_open = False
+            vertical = horizontal = 0
             try:
                 while True:
                     with watcher.lock:
@@ -507,6 +644,8 @@ def run_watcher(
                         )
                         target = watcher.active_target
                         failure = watcher.failure
+                        details = list(watcher.schedule_details)
+                        coverage = list(watcher.coverage)
                     view.sync_events(event_sequence, len(events))
                     if target:
                         updated = []
@@ -523,30 +662,73 @@ def run_watcher(
                     content_width = width - 5 if height >= 9 and width - 1 >= 36 else width - 1
                     lines = dashboard_lines(rows, max(0, content_width), now) if rows else []
                     view.dashboard_scroll = min(view.dashboard_scroll, max(0, len(lines) - 1))
-                    draw_screen(
-                        screen,
-                        watcher_header(
-                            now,
-                            rows,
+                    if target:
+                        target_source = "refs" if target == ("github", "github") else target[1]
+                        details = [
+                            replace(row, state="scanning")
+                            if (row.population, row.source) == (target[0], target_source)
+                            else row
+                            for row in details
+                        ]
+                    schedule_lines = schedule_detail_lines(details, coverage, now)
+                    if schedule_open:
+                        vertical = min(vertical, max(0, len(schedule_lines) - max(0, height - 2)))
+                        horizontal = min(
+                            horizontal,
+                            max(0, max(map(len, schedule_lines), default=0) - max(1, width - 1)),
+                        )
+                        draw_schedule_screen(
+                            screen,
+                            schedule_lines,
+                            vertical,
+                            horizontal,
+                            bar_attr=paused_attr if paused and not failure else bar_attr,
+                            state=(
+                                "STOPPED"
+                                if failure
+                                else "PAUSING"
+                                if paused and active
+                                else "PAUSED"
+                                if paused
+                                else "RUNNING"
+                            ),
+                        )
+                    else:
+                        draw_screen(
+                            screen,
+                            watcher_header(
+                                now,
+                                rows,
+                                paused=paused,
+                                active=active,
+                                target=target,
+                                failure=failure,
+                                frame=int(time.monotonic() * 4),
+                            ),
+                            events,
+                            view,
+                            dashboard=lines,
                             paused=paused,
-                            active=active,
-                            target=target,
-                            failure=failure,
-                            frame=int(time.monotonic() * 4),
-                        ),
-                        events,
-                        view,
-                        dashboard=lines,
-                        paused=paused,
-                        bar_attr=paused_attr if paused and not failure else bar_attr,
-                        dashboard_rows=rows,
-                        cell_attrs=cell_attrs,
-                        logo_attr=logo_attr,
-                        accent_attr=accent_attr,
-                    )
+                            bar_attr=paused_attr if paused and not failure else bar_attr,
+                            dashboard_rows=rows,
+                            cell_attrs=cell_attrs,
+                            logo_attr=logo_attr,
+                            accent_attr=accent_attr,
+                        )
                     key = screen.getch()
                     if key == ord(" "):
                         watcher.toggle_pause()
+                        continue
+                    if key in (ord("s"), ord("S")):
+                        schedule_open = not schedule_open
+                        vertical = horizontal = 0
+                        continue
+                    if schedule_open:
+                        schedule_open, vertical, horizontal, quit_requested = schedule_view_key(
+                            key, vertical, horizontal
+                        )
+                        if quit_requested:
+                            break
                         continue
                     if not view.key(
                         key,

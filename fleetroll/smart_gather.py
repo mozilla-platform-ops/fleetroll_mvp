@@ -77,9 +77,9 @@ class ScanSummary:
     problem: bool = False
 
 
-def format_scan_summary(summary: ScanSummary) -> str:
-    """Render a single tail-friendly line without embedding multiline errors."""
-    status = (
+def scan_summary_status(summary: ScanSummary) -> str:
+    """Classify the outcome without hiding partial success."""
+    return (
         "partial"
         if summary.succeeded and (summary.failed or summary.unknown or summary.problem)
         else "failed"
@@ -88,6 +88,11 @@ def format_scan_summary(summary: ScanSummary) -> str:
         if summary.unknown
         else "ok"
     )
+
+
+def format_scan_summary(summary: ScanSummary) -> str:
+    """Render a single tail-friendly line without embedding multiline errors."""
+    status = scan_summary_status(summary)
     line = (
         f"{summary.finished_at.isoformat()} {summary.population} {summary.collector} "
         f"{status} attempted={summary.attempted} ok={summary.succeeded} "
@@ -99,6 +104,39 @@ def format_scan_summary(summary: ScanSummary) -> str:
     if summary.details:
         line += f" details={' '.join(summary.details.split())}"
     return line
+
+
+def format_compact_scan_summary(summary: ScanSummary) -> str:
+    """Render a concise local-time event for the terminal dashboard."""
+    parts = [
+        summary.finished_at.astimezone().strftime("%H:%M:%S"),
+        summary.population,
+        summary.collector,
+        scan_summary_status(summary),
+        f"{summary.succeeded}/{summary.attempted} ok",
+    ]
+    if summary.failed:
+        parts.append(f"{summary.failed} fail")
+    if summary.unknown:
+        parts.append(f"{summary.unknown} unknown")
+    if summary.details:
+        parts.append("details")
+    parts.append(f"{summary.elapsed.total_seconds():.1f}s")
+    if summary.next_due is not None:
+        seconds = max(0, int((summary.next_due - summary.finished_at).total_seconds()))
+        when = (
+            "now"
+            if seconds == 0
+            else f"{seconds}s"
+            if seconds < 60
+            else f"{seconds // 60}m"
+            if seconds < 3600
+            else f"{seconds // 3600}h"
+            if seconds < 86400
+            else f"{seconds // 86400}d"
+        )
+        parts.append(f"next {when}")
+    return " ".join(parts)
 
 
 def schedule_host(host: HostSchedule, now: datetime, policy: SchedulePolicy) -> Decision:

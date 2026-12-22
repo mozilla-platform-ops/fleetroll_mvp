@@ -22,6 +22,7 @@ class DashboardCell:
     last: datetime | None = None
     next: datetime | None = None
     severity: str | None = None
+    frequency: str = "-"
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,95 @@ class DashboardRow:
     population: str
     host: DashboardCell
     tc: DashboardCell | None = None
+
+
+@dataclass(frozen=True)
+class ScheduleDetail:
+    population: str
+    source: str
+    normal: str
+    override: str
+    retry: str
+    last: datetime | None
+    next: datetime | None
+    state: str
+
+
+@dataclass(frozen=True)
+class HostCoverage:
+    population: str
+    observed: int
+    total: int
+    failing: int
+    never_observed: int
+    due: int
+
+
+def schedule_detail_lines(
+    details: Sequence[ScheduleDetail], coverage: Sequence[HostCoverage], now: datetime
+) -> list[str]:
+    """Render all schedules without truncation; the view handles scrolling."""
+    result = [
+        "POPULATION  TYPE    NORMAL    OVERRIDE  RETRY       LAST   NEXT   STATE",
+    ]
+    result.extend(
+        f"{row.population:<11} {row.source:<7} {row.normal:<9} {row.override:<9} "
+        f"{row.retry:<11} {_age(row.last, now):<6} {_age(row.next, now, future=True):<6} {row.state}"
+        for row in details
+    )
+    result.extend(["", "HOST COVERAGE  OBSERVED    FAILING  NEVER OBSERVED  DUE NOW"])
+    result.extend(
+        f"{row.population:<14} {f'{row.observed}/{row.total}':<11} "
+        f"{row.failing:<8} {row.never_observed:<15} {row.due}"
+        for row in coverage
+    )
+    result.extend(
+        [
+            "",
+            "Host NEXT is the earliest eligible attempt; hosts have individual schedules.",
+            "Observed means a successful smart-gather host scan; other observations are not counted.",
+            "Observed and failing can overlap. Retries back off after consecutive failures.",
+            "LAST for hosts is the most recent batch attempt, not a complete fleet scan.",
+        ]
+    )
+    return result
+
+
+def draw_schedule_screen(
+    screen,
+    lines: Sequence[str],
+    vertical: int,
+    horizontal: int,
+    *,
+    bar_attr: int | None = None,
+    state: str = "",
+) -> None:
+    """Draw a full-screen schedule table, clipping only at the viewport."""
+    height, width = screen.getmaxyx()
+    screen.erase()
+    if height <= 0 or width <= 1:
+        screen.refresh()
+        return
+    heading = (
+        f" SCHEDULE DETAILS  |  {state}  |  all populations"
+        if state
+        else " SCHEDULE DETAILS  |  all populations"
+    )
+    footer = " Esc/s back  ↑/↓ scroll  ←/→ columns  Space pause/resume  q quit"
+    for row, text in enumerate(
+        [
+            heading,
+            *lines[vertical : vertical + max(0, height - 2)],
+            *([""] * max(0, height - 2 - len(lines[vertical : vertical + max(0, height - 2)]))),
+            *([footer] if height > 1 else []),
+        ]
+    ):
+        with suppress(curses_error):
+            if row in (0, height - 1) and bar_attr is not None:
+                screen.addstr(row, 0, text[: width - 1].ljust(width - 1), bar_attr)
+            else:
+                screen.addstr(row, 0, text[horizontal : horizontal + width - 1])
+    screen.refresh()
 
 
 def _age(value: datetime | None, now: datetime, *, future: bool = False) -> str:
@@ -78,38 +168,66 @@ def watcher_header(
     return f"{title}{spinner} RUNNING · next scan {_age(min(due), now, future=True)} · next evaluation ~1s"
 
 
+def dashboard_cell_label(cell: DashboardCell, width: int, *, host: bool = False) -> str:
+    """Keep failed counts legible when the host column is narrow."""
+    label = cell.label
+    if host and len(label) > width:
+        label = label.replace(" seen ", " ").removesuffix(" seen")
+    return label[:width]
+
+
 def dashboard_lines(rows: Sequence[DashboardRow], width: int, now: datetime) -> list[str]:
     """Render population rows, adding last-attempt ages on wide terminals."""
-    wide = width >= 94
-    compact = width < 72
-    if wide:
-        header = f"{'POPULATION':<12} {'HOST':<22} {'LAST':>5} {'NEXT':>5}  {'TC':<18} {'LAST':>5} {'NEXT':>5}"
-    elif compact:
-        header = f"{'GROUP':<9} {'HOST':<16} {'NEXT':>4} {'TC':<8} {'NEXT':>4}"
-    else:
-        header = f"{'POPULATION':<12} {'HOST':<22} {'NEXT':>5}  {'TC':<18} {'NEXT':>5}"
-    result = [header[:width]]
+    widths, tc_index, wide = dashboard_columns(width)
+    headings = (
+        ["POPULATION", "HOST", "FREQ", "LAST", "NEXT", "TC", "FREQ", "LAST", "NEXT"]
+        if wide
+        else ["GROUP", "HOST", "FREQ", "NEXT", "TC", "FREQ", "NEXT"]
+    )
+
+    def line(fields: Sequence[str]) -> str:
+        return " ".join(
+            f"{value:<{size}.{size}}" for value, size in zip(fields, widths, strict=True)
+        )[:width]
+
+    result = [line(headings)]
     for row in rows:
         host = row.host
         tc = row.tc or DashboardCell("-")
+        host_label = dashboard_cell_label(host, widths[1], host=True)
         if wide:
-            line = (
-                f"{row.population:<12} {host.label:<22.22} {_age(host.last, now):>5} "
-                f"{_age(host.next, now, future=True):>5}  {tc.label:<18.18} "
-                f"{_age(tc.last, now):>5} {_age(tc.next, now, future=True):>5}"
-            )
-        elif compact:
-            line = (
-                f"{row.population:<9.9} {host.label:<16.16} {_age(host.next, now, future=True):>4} "
-                f"{tc.label:<8.8} {_age(tc.next, now, future=True):>4}"
-            )
+            fields = [
+                row.population,
+                host_label,
+                host.frequency,
+                _age(host.last, now),
+                _age(host.next, now, future=True),
+                tc.label,
+                tc.frequency,
+                _age(tc.last, now),
+                _age(tc.next, now, future=True),
+            ]
         else:
-            line = (
-                f"{row.population:<12} {host.label:<22.22} {_age(host.next, now, future=True):>5}  "
-                f"{tc.label:<18.18} {_age(tc.next, now, future=True):>5}"
-            )
-        result.append(line[:width])
+            fields = [
+                row.population,
+                host_label,
+                host.frequency,
+                _age(host.next, now, future=True),
+                tc.label,
+                tc.frequency,
+                _age(tc.next, now, future=True),
+            ]
+        result.append(line(fields))
     return result
+
+
+def dashboard_columns(width: int) -> tuple[list[int], int, bool]:
+    """Return field widths and the TC field index for the current layout."""
+    if width >= 96:
+        return [10, 20, 8, 5, 5, 12, 8, 5, 5], 5, True
+    if width >= 72:
+        return [9, 18, 8, 5, 10, 8, 5], 4, False
+    return [7, 15, 7, 4, 7, 7, 4], 4, False
 
 
 @dataclass
@@ -213,7 +331,7 @@ def framed_lines(
     help_line = (
         (
             ("Space resume" if paused else "Space pause")
-            + "  q quit  Tab pane  ↑/↓ scroll  [/] groups  End follow"
+            + "  q quit  s schedule  Tab pane  ↑/↓ scroll  [/] groups  End follow"
         )
         if paused is not None
         else "q quit"
@@ -257,7 +375,7 @@ def screen_lines(
         "q quit  ↑/↓ scroll  End latest"
         if paused is None
         else ("Space resume" if paused else "Space pause")
-        + "  q quit  ↑/↓ events  [/] groups  End latest"
+        + "  q quit  s schedule  ↑/↓ events  [/] groups  End latest"
     )
     result.append(help_line[:width])
     return result
@@ -316,8 +434,9 @@ def draw_screen(
     if cell_attrs:
         content_width = max(0, text_width - 4) if framed else text_width
         x_offset = 2 if framed else 0
-        host_col = x_offset + (10 if content_width < 72 else 13)
-        tc_col = x_offset + (32 if content_width < 72 else 49 if content_width >= 94 else 43)
+        widths, tc_index, _ = dashboard_columns(content_width)
+        host_col = x_offset + widths[0] + 1
+        tc_col = x_offset + sum(widths[:tc_index]) + tc_index
         for index, item in enumerate(dashboard_rows, start=1):
             row = dashboard_start + index - view.dashboard_scroll
             if (
@@ -330,8 +449,8 @@ def draw_screen(
                 )
             ):
                 continue
-            host_width = 16 if content_width < 72 else 22
-            tc_width = 8 if content_width < 72 else 18
+            host_width = widths[1]
+            tc_width = widths[tc_index]
             for col, cell, cell_width in (
                 (host_col, item.host, host_width),
                 (tc_col, item.tc, tc_width),
@@ -356,7 +475,9 @@ def draw_screen(
                         screen.addstr(
                             row,
                             col,
-                            cell.label[: min(text_width - col - (2 if framed else 0), cell_width)],
+                            dashboard_cell_label(cell, cell_width, host=col == host_col)[
+                                : min(text_width - col - (2 if framed else 0), cell_width)
+                            ],
                             attr,
                         )
     screen.refresh()

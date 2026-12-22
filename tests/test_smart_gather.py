@@ -9,6 +9,7 @@ from fleetroll.smart_gather import (
     ScanSummary,
     SchedulePolicy,
     ScheduleStore,
+    format_compact_scan_summary,
     format_scan_summary,
     load_inventories,
     schedule_host,
@@ -19,7 +20,9 @@ from fleetroll.smart_gather_tui import (
     DashboardRow,
     ViewState,
     _age,
+    dashboard_cell_label,
     dashboard_lines,
+    draw_schedule_screen,
     draw_screen,
     framed_lines,
     screen_lines,
@@ -103,6 +106,26 @@ def test_partial_and_complete_failure_are_distinct():
     }
     assert " host partial " in format_scan_summary(ScanSummary(**base, succeeded=279, failed=1))
     assert " host failed " in format_scan_summary(ScanSummary(**base, succeeded=0, failed=280))
+
+
+def test_compact_scan_summary_keeps_counts_and_details():
+    summary = ScanSummary(
+        NOW,
+        "linux",
+        "host",
+        20,
+        19,
+        1,
+        0,
+        timedelta(seconds=11),
+        next_due=NOW + timedelta(minutes=10),
+        details="/path/to/log",
+    )
+    compact = format_compact_scan_summary(summary)
+    assert "linux host partial 19/20 ok 1 fail details 11.0s next 10m" in compact
+    assert len(compact) <= 80
+    assert "attempted=20" in format_scan_summary(summary)
+    assert "/path/to/log" in format_scan_summary(summary)
 
 
 def test_recent_last_age_is_stable_but_next_keeps_seconds():
@@ -292,6 +315,15 @@ def test_tiny_terminal_uses_unframed_fallback():
     assert logo_count == 0
 
 
+def test_schedule_screen_scrolls_rows_and_columns(mocker):
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (4, 16)
+    lines = ["first row", "second long row of data", "third row"]
+    draw_schedule_screen(screen, lines, vertical=1, horizontal=7)
+    screen.addstr.assert_any_call(1, 0, "long row of dat")
+    screen.addstr.assert_any_call(2, 0, "ow")
+
+
 def test_draw_screen_pins_footer_and_clips_to_terminal(mocker):
     screen = mocker.Mock()
     screen.getmaxyx.return_value = (3, 12)
@@ -348,8 +380,8 @@ def test_dashboard_colors_status_cells_without_moving_columns(mocker):
         dashboard_rows=rows,
         cell_attrs={"failed": 2, "ok": 4},
     )
-    screen.addstr.assert_any_call(2, 13, "1/2 seen 1 fail", 2)
-    screen.addstr.assert_any_call(2, 43, "ok", 4)
+    screen.addstr.assert_any_call(2, 10, "1/2 seen 1 fail", 2)
+    screen.addstr.assert_any_call(2, 44, "ok", 4)
 
 
 def test_framed_dashboard_colors_follow_pane_offset(mocker):
@@ -371,13 +403,13 @@ def test_framed_dashboard_colors_follow_pane_offset(mocker):
         dashboard_rows=rows,
         cell_attrs={"partial": 3, "ok": 4},
     )
-    screen.addstr.assert_any_call(5, 15, "1/2 seen 1 fail", 3)
-    screen.addstr.assert_any_call(5, 51, "ok", 4)
+    screen.addstr.assert_any_call(5, 13, "1/2 seen 1 fail", 3)
+    screen.addstr.assert_any_call(5, 55, "ok", 4)
 
 
 @pytest.mark.parametrize(
     ("screen_width", "host_col", "host_width", "tc_col", "tc_width"),
-    [(61, 10, 16, 32, 8), (81, 13, 22, 43, 18), (111, 13, 22, 49, 18)],
+    [(61, 8, 15, 37, 7), (81, 10, 18, 44, 10), (111, 11, 20, 53, 12)],
 )
 def test_dashboard_colors_full_visible_label_without_crossing_columns(
     mocker, screen_width, host_col, host_width, tc_col, tc_width
@@ -404,5 +436,12 @@ def test_dashboard_colors_full_visible_label_without_crossing_columns(
         dashboard_rows=rows,
         cell_attrs={"partial": 3},
     )
-    screen.addstr.assert_any_call(2, host_col, host_label[:host_width], 3)
+    screen.addstr.assert_any_call(
+        2, host_col, dashboard_cell_label(rows[0].host, host_width, host=True), 3
+    )
     screen.addstr.assert_any_call(2, tc_col, tc_label[:tc_width], 3)
+
+
+def test_compact_host_cell_keeps_failure_count():
+    cell = DashboardCell("155/175 seen 20 fail")
+    assert dashboard_cell_label(cell, 15, host=True) == "155/175 20 fail"

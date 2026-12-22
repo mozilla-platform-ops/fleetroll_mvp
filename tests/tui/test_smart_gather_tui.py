@@ -19,6 +19,7 @@ def test_starts_paused_with_dashboard_and_colored_status(tmp_path):
     with TmuxSession(command, cols=110, rows=12, env={"HOME": str(tmp_path)}) as session:
         session.wait_for("PAUSED", timeout=10)
         session.wait_for("linux", timeout=10)
+        session.wait_for("FREQ", timeout=10)
         session.wait_for("Space resume", timeout=10)
         session.wait_for("Events", timeout=10)
         display = session.capture()
@@ -28,6 +29,15 @@ def test_starts_paused_with_dashboard_and_colored_status(tmp_path):
         assert "linux" not in display.splitlines()[0]
         assert "\x1b[" in session.capture(with_escapes=True)
         assert not (tmp_path / ".fleetroll" / "fleetroll.db").exists()
+        session.send_keys("s")
+        session.wait_for("SCHEDULE DETAILS", timeout=10)
+        session.wait_for("HOST COVERAGE", timeout=10)
+        schedule = session.capture()
+        assert "PAUSED" in schedule.splitlines()[0]
+        assert "linux" in schedule
+        assert "github" in schedule
+        session.send_keys("Escape")
+        session.wait_for("Events", timeout=10)
         session.send_keys("q")
 
 

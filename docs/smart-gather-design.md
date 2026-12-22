@@ -62,8 +62,15 @@ with current failures shown separately; Taskcluster does not invent per-host
 coverage from its batch status. The event pane fills remaining rows. On short
 terminals `[` and `]` scroll the dashboard without moving the fixed bars.
 
+The dashboard's FREQ columns show normal policy: focused host populations are
+`mixed` because overrides have a different interval, while other values show the
+configured interval. Press `s` for all populations' normal, override and retry
+schedules, last/next attempts, source state, and host coverage. Esc returns;
+arrow keys scroll rows and columns on smaller terminals. Host NEXT is the
+earliest eligible attempt, not a claim that the whole population scans then.
+
 The event log has one timestamped summary line per completed scan population
-and collection type, separated from the dashboard by an EVENTS divider. Include the platform, collector, attempted and successful
+and collection type, in its own bordered pane. Include the platform, collector, attempted and successful
 counts, failure or unknown counts, elapsed time, and the next scheduled attempt
 where available. A partial or failed scan must be distinguishable from success.
 Suppress collectors' per-host and multiline output in this mode; preserve
@@ -75,3 +82,6 @@ failures or corrupting the display.
 Mixed successful and unsuccessful results are labeled partial; an entirely
 unsuccessful scan is failed. Partial Taskcluster scans still retry with backoff.
 Recent LAST ages remain at `<1m` until a minute has elapsed.
+The terminal event pane uses compact local-time summaries; `details` points to
+`~/.fleetroll/smart-gather-errors.log`. Non-interactive output retains its full
+timestamps and field names.
