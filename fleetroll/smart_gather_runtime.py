@@ -39,6 +39,7 @@ from .smart_gather_tui import (
     draw_events_screen,
     draw_schedule_screen,
     draw_screen,
+    framed_lines,
     schedule_detail_lines,
     watcher_header,
 )
@@ -657,6 +658,16 @@ def events_view_key(
     )
 
 
+def dashboard_visible_rows(
+    header: str, height: int, width: int, lines: list[str], paused: bool
+) -> int:
+    """Use the same layout calculation as rendering to bound scrolling."""
+    if height < 9 or width - 1 < 36:
+        return max(0, height - 2)
+    _, _, visible, _ = framed_lines(header, (), height, width - 1, ViewState(), lines, paused)
+    return visible
+
+
 @contextlib.contextmanager
 def hidden_cursor():
     """Hide the cursor while curses is active and restore its previous state."""
@@ -768,7 +779,21 @@ def run_watcher(
                     height, width = screen.getmaxyx()
                     content_width = width - 5 if height >= 9 and width - 1 >= 36 else width - 1
                     lines = dashboard_lines(rows, max(0, content_width), now) if rows else []
-                    view.dashboard_scroll = min(view.dashboard_scroll, max(0, len(lines) - 1))
+                    header = watcher_header(
+                        now,
+                        rows,
+                        paused=paused,
+                        active=active,
+                        target=target,
+                        failure=failure,
+                        frame=int(time.monotonic() * 4),
+                    )
+                    dashboard_visible = dashboard_visible_rows(header, height, width, lines, paused)
+                    event_visible = max(0, height - 2)
+                    view.dashboard_scroll = min(
+                        view.dashboard_scroll, max(0, len(lines) - max(1, dashboard_visible))
+                    )
+                    view.scroll = min(view.scroll, max(0, len(events) - max(1, event_visible)))
                     if target:
                         target_source = "refs" if target == ("github", "github") else target[1]
                         details = [
@@ -815,15 +840,7 @@ def run_watcher(
                     else:
                         draw_screen(
                             screen,
-                            watcher_header(
-                                now,
-                                rows,
-                                paused=paused,
-                                active=active,
-                                target=target,
-                                failure=failure,
-                                frame=int(time.monotonic() * 4),
-                            ),
+                            header,
                             events,
                             view,
                             dashboard=lines,
@@ -833,6 +850,10 @@ def run_watcher(
                             cell_attrs=cell_attrs,
                             logo_attr=logo_attr,
                             accent_attr=accent_attr,
+                            status_attr=cell_attrs.get(
+                                "failed" if failure else "active" if paused else "ok", curses.A_BOLD
+                            )
+                            | curses.A_BOLD,
                         )
                     key = screen.getch()
                     if key == ord(" "):
@@ -866,6 +887,8 @@ def run_watcher(
                         end=curses.KEY_END,
                         event_count=len(events),
                         dashboard_count=len(lines),
+                        event_visible=event_visible,
+                        dashboard_visible=dashboard_visible,
                     ):
                         break
             finally:

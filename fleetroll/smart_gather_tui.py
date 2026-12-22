@@ -14,6 +14,16 @@ LOGO = (
     " ▄██ █░▀░█ █▀█ █▀▄ ░█░  █▄█ █▀█ ░█░ █▀█ ██▄ █▀▄",
 )
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+STATUS_FIELD_WIDTH = 32
+
+
+def logo_status_column(width: int, status: str) -> int:
+    """Center a stable-width status field in the space beside the logo."""
+    start = max(map(len, LOGO)) + 3
+    field_width = (
+        max(STATUS_FIELD_WIDTH, len(status)) if status and status[0] in SPINNER else len(status)
+    )
+    return start + max(0, (width - start - field_width) // 2)
 
 
 def refresh_screen(screen) -> None:
@@ -291,9 +301,20 @@ class ViewState:
         self.last_event_sequence = sequence
 
     def key(
-        self, key: int, *, up: int, down: int, end: int, event_count: int, dashboard_count: int = 0
+        self,
+        key: int,
+        *,
+        up: int,
+        down: int,
+        end: int,
+        event_count: int,
+        dashboard_count: int = 0,
+        event_visible: int = 1,
+        dashboard_visible: int = 1,
     ) -> bool:
         """Update the viewport; return false when the operator asks to quit."""
+        dashboard_limit = max(0, dashboard_count - max(1, dashboard_visible))
+        event_limit = max(0, event_count - max(1, event_visible))
         if key in (ord("q"), ord("Q")):
             return False
         if key == ord("\t"):
@@ -302,7 +323,7 @@ class ViewState:
         if key == ord("["):
             self.dashboard_scroll = max(0, self.dashboard_scroll - 1)
         elif key == ord("]"):
-            self.dashboard_scroll += 1
+            self.dashboard_scroll = min(self.dashboard_scroll + 1, dashboard_limit)
         if key == end:
             self.focus = "events"
             self.scroll = 0
@@ -310,9 +331,9 @@ class ViewState:
             if key in (up, ord("k")):
                 self.dashboard_scroll = max(0, self.dashboard_scroll - 1)
             elif key in (down, ord("j")):
-                self.dashboard_scroll = min(self.dashboard_scroll + 1, max(0, dashboard_count - 1))
+                self.dashboard_scroll = min(self.dashboard_scroll + 1, dashboard_limit)
         elif key in (up, ord("k")):
-            self.scroll = min(self.scroll + 1, max(0, event_count - 1))
+            self.scroll = min(self.scroll + 1, event_limit)
         elif key in (down, ord("j")):
             self.scroll = max(0, self.scroll - 1)
         return True
@@ -345,11 +366,14 @@ def framed_lines(
     use_logo = (
         bool(dashboard) and logo_width + 3 + len(state) <= width and height >= len(LOGO) + 3 + 3 + 1
     )
+    if use_logo and logo_width + 3 + len(status) > width and height < 10:
+        use_logo = False
     if use_logo:
-        header = [
-            (LOGO[0] + "   " + state)[:width],
-            (LOGO[1].ljust(logo_width + 3) + activity)[:width],
-        ]
+        fits = logo_width + 3 + len(status) <= width
+        column = logo_status_column(width, status)
+        header = [LOGO[0], LOGO[1].ljust(column) + (status if fits else state)]
+        if not fits and activity:
+            header.append(("  " + activity)[:width])
     else:
         prefix = "✦ SMART GATHER  |  "
         if activity and len(prefix) + len(status) > width and height >= 9:
@@ -448,6 +472,7 @@ def draw_screen(
     cell_attrs: dict[str, int] | None = None,
     logo_attr: int | None = None,
     accent_attr: int | None = None,
+    status_attr: int | None = None,
 ) -> None:
     """Draw one frame, tolerating terminals resized while drawing."""
     height, width = screen.getmaxyx()
@@ -462,19 +487,30 @@ def draw_screen(
         with suppress(curses_error):
             if bar_attr is not None and row == height - 1:
                 screen.addstr(row, 0, line.ljust(max(0, width - 1)), bar_attr)
-            elif bar_attr is not None and row == 0 and not framed:
-                screen.addstr(row, 0, line, bar_attr)
             else:
                 screen.addstr(row, 0, line)
     if framed and logo_attr is not None:
         for index in range(logo_count):
             with suppress(curses_error):
                 screen.addstr(index, 0, LOGO[index], logo_attr)
-    if framed and bar_attr is not None:
+    if status_attr is not None:
         state = status.partition(" · ")[0]
-        status_col = max(map(len, LOGO)) + 3 if logo_count else len("✦ SMART GATHER  |  ")
+        status_row = 1 if logo_count else 0
+        status_col = (
+            logo_status_column(text_width, status)
+            if logo_count
+            else len("✦ SMART GATHER  |  ")
+            if framed
+            else 0
+        )
+        highlight = state[:1] if state and state[0] in SPINNER else state
         with suppress(curses_error):
-            screen.addstr(0, status_col, state[: max(0, text_width - status_col)], bar_attr)
+            screen.addstr(
+                status_row,
+                status_col,
+                highlight[: max(0, text_width - status_col)],
+                status_attr,
+            )
     if framed and accent_attr is not None:
         focused_row = dashboard_start - 1
         with suppress(curses_error):

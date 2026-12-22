@@ -53,7 +53,7 @@ def test_starts_running_with_dashboard_and_colored_status(tmp_path):
         display = session.capture()
         assert "github" in display
         assert "▄▀▀ █▄░▄█" in display.splitlines()[0]
-        assert "RUNNING" in display.splitlines()[0]
+        assert "RUNNING" in display.splitlines()[1]
         assert "next evaluation" not in display
         cursor = subprocess.run(
             session._tmux("display-message", "-p", "-t", session.name, "#{cursor_flag}"),  # noqa: SLF001
@@ -64,15 +64,20 @@ def test_starts_running_with_dashboard_and_colored_status(tmp_path):
         assert cursor.stdout.strip() == "0"
         assert "\x1b[" in session.capture(with_escapes=True)
         assert not (tmp_path / ".fleetroll" / "fleetroll.db").exists()
+        session.send_keys("Down", "]")
         session.send_keys("e")
         assert session.wait_for("EVENTS  |  FOLLOWING", timeout=10)
         assert session.wait_for("Esc/e back", timeout=10)
+        session.send_keys(*(["Space"] * 12))
+        assert session.wait_until(lambda: session.capture().count("watcher ") >= 8, timeout=10)
         session.send_keys("Up")
         assert session.wait_for("EVENTS  |  SCROLLED", timeout=10)
         session.send_keys("End")
         assert session.wait_for("EVENTS  |  FOLLOWING", timeout=10)
         session.send_keys("Escape")
         assert session.wait_for("Recent events", timeout=10)
+        assert "linux" in session.capture()
+        assert "github" in session.capture()
         session.send_keys("e")
         assert session.wait_for("EVENTS  |  FOLLOWING", timeout=10)
         session.send_keys("e")
