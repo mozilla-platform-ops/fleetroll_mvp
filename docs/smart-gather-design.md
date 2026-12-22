@@ -50,7 +50,7 @@ frames fall back to a compact display on small terminals.
 Without a terminal on either standard input or output, it prints event lines
 instead of starting curses.
 
-The interactive watcher starts paused. Space resumes or requests a pause; an
+The interactive watcher starts running. Space pauses or resumes scanning; an
 in-flight scan finishes before the pause takes effect. The paused bar uses a
 distinct color and the event log records pause and resume transitions. While
 running, the bar animates and shows the current scan or the next due scan;

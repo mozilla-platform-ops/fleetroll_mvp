@@ -613,7 +613,7 @@ def run_watcher(
         policy,
         inventory_paths,
         print_events=not interactive,
-        start_paused=interactive,
+        start_paused=False,
     )
     watcher.directory.mkdir(parents=True, exist_ok=True)
     lock_path = watcher.directory / "smart-gather.lock"
@@ -627,7 +627,7 @@ def run_watcher(
             screen.timeout(200)
             bar_attr, paused_attr, logo_attr, accent_attr, cell_attrs = initialize_colors()
             worker = threading.Thread(target=watcher.run, daemon=True)
-            watcher.emit(f"{datetime.now(UTC).isoformat()} watcher paused · Space to resume")
+            watcher.emit(f"{datetime.now(UTC).isoformat()} watcher started · Space to pause")
             worker.start()
             view = ViewState()
             schedule_open = False

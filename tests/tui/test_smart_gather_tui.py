@@ -1,4 +1,4 @@
-"""Terminal smoke coverage for the paused smart gather dashboard."""
+"""Terminal smoke coverage for smart gather with mocked collectors."""
 
 import shlex
 
@@ -9,51 +9,74 @@ from tests.tmux_helpers import TmuxSession, skip_no_tmux
 pytestmark = [pytest.mark.tui, skip_no_tmux]
 
 
-def test_starts_paused_with_dashboard_and_colored_status(tmp_path):
+def mocked_command(tmp_path):
     hosts = tmp_path / "hosts.list"
     hosts.write_text("example.invalid\n")
-    command = (
-        "uv run fleetroll gather smart --focus linux --infrequent '' "
+    runner = tmp_path / "mocked_watcher.py"
+    runner.write_text("""
+from fleetroll import smart_gather_runtime as runtime
+from fleetroll.commands.gather_tc import TcFetchResult
+from fleetroll.github import GithubFetchResult
+from fleetroll.cli import main
+from pathlib import Path
+import os
+
+def hosts_scan(hosts, args):
+    (Path(os.environ["HOME"]) / "host-scan-called").touch()
+    return {"results": [{"host": host, "ok": True, "observed": {}} for host in hosts]}
+
+def tc_scan(args, **kwargs):
+    count = len(args.hosts)
+    return TcFetchResult(count, count, 0, 0, 0, ())
+
+runtime.cmd_host_audit_batch = hosts_scan
+runtime.cmd_tc_fetch = tc_scan
+runtime.do_github_fetch = lambda **kwargs: GithubFetchResult(skipped=False, pools_found=1)
+main()
+""")
+    return (
+        f"uv run python {shlex.quote(str(runner))} gather smart --focus linux --infrequent '' "
         f"--inventory {shlex.quote(f'linux={hosts}')}"
     )
+
+
+def test_starts_running_with_dashboard_and_colored_status(tmp_path):
+    command = mocked_command(tmp_path)
     with TmuxSession(command, cols=110, rows=12, env={"HOME": str(tmp_path)}) as session:
-        session.wait_for("PAUSED", timeout=10)
-        session.wait_for("linux", timeout=10)
-        session.wait_for("FREQ", timeout=10)
-        session.wait_for("Space resume", timeout=10)
-        session.wait_for("Events", timeout=10)
+        assert session.wait_for("RUNNING", timeout=10)
+        assert session.wait_for("linux", timeout=10)
+        assert session.wait_for("FREQ", timeout=10)
+        assert session.wait_for("Space pause", timeout=10)
+        assert session.wait_for("Events", timeout=10)
+        assert session.wait_until(lambda: (tmp_path / "host-scan-called").exists(), timeout=10)
         display = session.capture()
         assert "github" in display
-        assert "SMART GATHER  |  || PAUSED" in display.splitlines()[0]
-        assert "watcher paused" in display
-        assert "linux" not in display.splitlines()[0]
+        assert "SMART GATHER" in display.splitlines()[0]
+        assert "RUNNING" in display.splitlines()[0]
         assert "\x1b[" in session.capture(with_escapes=True)
         assert not (tmp_path / ".fleetroll" / "fleetroll.db").exists()
+        session.send_keys("Space")
+        assert session.wait_for("PAUSED", timeout=10)
         session.send_keys("s")
-        session.wait_for("SCHEDULE DETAILS", timeout=10)
-        session.wait_for("HOST COVERAGE", timeout=10)
+        assert session.wait_for("SCHEDULE DETAILS", timeout=10)
+        assert session.wait_for("HOST COVERAGE", timeout=10)
         schedule = session.capture()
         assert "PAUSED" in schedule.splitlines()[0]
         assert "linux" in schedule
         assert "github" in schedule
         session.send_keys("Escape")
-        session.wait_for("Events", timeout=10)
+        assert session.wait_for("Events", timeout=10)
         session.send_keys("q")
 
 
 def test_bordered_panes_and_logo_on_large_terminal(tmp_path):
-    hosts = tmp_path / "hosts.list"
-    hosts.write_text("example.invalid\n")
-    command = (
-        "uv run fleetroll gather smart --focus linux --infrequent '' "
-        f"--inventory {shlex.quote(f'linux={hosts}')}"
-    )
+    command = mocked_command(tmp_path)
     with TmuxSession(command, cols=110, rows=20, env={"HOME": str(tmp_path)}) as session:
-        session.wait_for("Smart Gather", timeout=10)
-        session.wait_for("Events", timeout=10)
-        session.wait_for("linux", timeout=10)
+        assert session.wait_for("Smart Gather", timeout=10)
+        assert session.wait_for("Events", timeout=10)
+        assert session.wait_for("linux", timeout=10)
         frame = session.capture()
         assert "▄▀▀ █▄░▄█" in frame
-        assert "Space resume" in frame
+        assert "Space pause" in frame
         assert not (tmp_path / ".fleetroll" / "fleetroll.db").exists()
         session.send_keys("q")
