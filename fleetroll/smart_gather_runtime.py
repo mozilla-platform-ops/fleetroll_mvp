@@ -36,6 +36,7 @@ from .smart_gather_tui import (
     ScheduleDetail,
     ViewState,
     dashboard_lines,
+    draw_events_screen,
     draw_schedule_screen,
     draw_screen,
     schedule_detail_lines,
@@ -640,6 +641,36 @@ def schedule_view_key(key: int, vertical: int, horizontal: int) -> tuple[bool, i
     return True, vertical, horizontal, False
 
 
+def events_view_key(
+    key: int, view: ViewState, opened: bool, horizontal: int
+) -> tuple[bool, bool, int]:
+    """Handle event-view navigation, preserving normal quit and scroll keys."""
+    if key in (ord("e"), ord("E")) or (opened and key == 27):
+        opened = not opened
+        view.focus = "events" if opened else "dashboard"
+        view.scroll = 0
+        return True, opened, 0
+    if opened and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+        return True, opened, max(0, horizontal + (-4 if key == curses.KEY_LEFT else 4))
+    return (
+        (True, opened, horizontal) if opened and key == ord("\t") else (False, opened, horizontal)
+    )
+
+
+@contextlib.contextmanager
+def hidden_cursor():
+    """Hide the cursor while curses is active and restore its previous state."""
+    previous = None
+    with contextlib.suppress(curses.error):
+        previous = curses.curs_set(0)
+    try:
+        yield
+    finally:
+        if previous is not None:
+            with contextlib.suppress(curses.error):
+                curses.curs_set(previous)
+
+
 def initialize_colors() -> tuple[int, int, int, int, dict[str, int]]:
     """Initialize the TUI palette, retaining readable monochrome fallbacks."""
     bar_attr = curses.A_REVERSE
@@ -704,8 +735,9 @@ def run_watcher(
             worker = threading.Thread(target=watcher.run, daemon=True)
             watcher.emit(f"{datetime.now(UTC).isoformat()} watcher started · Space to pause")
             worker.start()
-            view = ViewState()
+            view = ViewState(focus="dashboard")
             schedule_open = False
+            events_open = False
             vertical = horizontal = 0
             try:
                 while True:
@@ -768,6 +800,18 @@ def run_watcher(
                                 else "RUNNING"
                             ),
                         )
+                    elif events_open:
+                        horizontal = min(
+                            horizontal,
+                            max(0, max(map(len, events), default=0) - max(1, width - 1)),
+                        )
+                        draw_events_screen(
+                            screen,
+                            events,
+                            view.scroll,
+                            horizontal,
+                            bar_attr=paused_attr if paused and not failure else bar_attr,
+                        )
                     else:
                         draw_screen(
                             screen,
@@ -794,7 +838,13 @@ def run_watcher(
                     if key == ord(" "):
                         watcher.toggle_pause()
                         continue
-                    if key in (ord("s"), ord("S")):
+                    if not schedule_open:
+                        handled, events_open, horizontal = events_view_key(
+                            key, view, events_open, horizontal
+                        )
+                        if handled:
+                            continue
+                    if key in (ord("s"), ord("S")) and not events_open:
                         schedule_open = not schedule_open
                         vertical = horizontal = 0
                         continue
@@ -805,6 +855,10 @@ def run_watcher(
                         if quit_requested:
                             break
                         continue
+                    if not events_open:
+                        view.focus = "dashboard"
+                        if key == ord("\t"):
+                            continue
                     if not view.key(
                         key,
                         up=curses.KEY_UP,
@@ -826,8 +880,12 @@ def run_watcher(
                     )
                     worker.join(timeout=0.2)
 
+        def screen_with_hidden_cursor(screen) -> None:
+            with hidden_cursor():
+                screen_loop(screen)
+
         if interactive:
-            curses.wrapper(screen_loop)
+            curses.wrapper(screen_with_hidden_cursor)
         else:
             watcher.run()
         if watcher.failure:

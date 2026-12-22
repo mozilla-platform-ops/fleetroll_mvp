@@ -22,6 +22,7 @@ from fleetroll.smart_gather_tui import (
     _age,
     dashboard_cell_label,
     dashboard_lines,
+    draw_events_screen,
     draw_schedule_screen,
     draw_screen,
     framed_lines,
@@ -149,8 +150,12 @@ def test_header_shows_running_activity_and_next_due_without_spinning_when_paused
         NOW, rows, paused=False, active=False, target=None, failure=None, frame=1
     )
     assert "RUNNING" in running
-    assert "next scan 3m" in running
-    assert "next evaluation ~1s" in running
+    assert "next scan in 3m" in running
+    assert "evaluation" not in running
+    due = [DashboardRow("linux", DashboardCell("ok", next=NOW))]
+    assert "next scan now" in watcher_header(
+        NOW, due, paused=False, active=False, target=None, failure=None, frame=0
+    )
     scanning = watcher_header(
         NOW, rows, paused=False, active=True, target=("linux", "host"), failure=None, frame=0
     )
@@ -302,17 +307,64 @@ def test_bordered_panes_use_remaining_height_for_events_and_logo():
     assert len(small) == 12
     assert len(large) == 24
     assert all(len(line) <= 80 for line in large)
-    assert any("Smart Gather" in line and line.startswith("┌") for line in large)
-    assert any("Events" in line and line.startswith("┌") for line in large)
+    assert "Populations" not in "\n".join(large)
+    assert any("Recent events" in line and line.startswith("┌") for line in large)
+    assert large[0].startswith(LOGO[0])
+    assert "PAUSED" in large[0]
+    assert large[1].startswith(LOGO[1])
+    assert large[2].startswith("┌────")
     assert large_logo_count == len(LOGO)
     assert logo_count == len(LOGO)
-    assert sum("event " in line for line in large) > sum("event " in line for line in small)
+    assert sum("event " in line for line in large) >= sum("event " in line for line in small)
 
 
 def test_tiny_terminal_uses_unframed_fallback():
     lines, _, _, logo_count = framed_lines("PAUSED", [], 2, 20, ViewState(), [], True)
     assert lines == ["PAUSED", "Space resume  q quit"]
     assert logo_count == 0
+
+
+def test_recent_events_follow_latest_and_grow_on_large_terminals():
+    dashboard = ["POPULATION  HOST", "linux ok"]
+    events = [f"event {index:02}" for index in range(30)]
+    view = ViewState(scroll=8)
+    normal, _, _, _ = framed_lines("RUNNING", events, 24, 80, view, dashboard, False)
+    tall, _, _, _ = framed_lines("RUNNING", events, 40, 80, view, dashboard, False)
+    assert sum("event " in line for line in normal) == 3
+    assert sum("event " in line for line in tall) == 5
+    assert any("event 29" in line for line in normal)
+    assert not any("event 26" in line for line in normal)
+    assert all(line for line in normal[2:-1])
+    assert "e events" in normal[-1]
+
+
+def test_full_event_view_scrolls_and_shows_follow_status(mocker):
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (5, 40)
+    events = [f"event {index} long message" for index in range(5)]
+    draw_events_screen(screen, events, 1, 6)
+    screen.addstr.assert_any_call(0, 0, " EVENTS  |  SCROLLED")
+    screen.addstr.assert_any_call(1, 0, "1 long message")
+    screen.addstr.assert_any_call(3, 0, "3 long message")
+    assert any("Esc/e back" in call.args[2] for call in screen.addstr.call_args_list)
+
+
+def test_header_keeps_activity_beside_logo_and_falls_back_on_narrow_terminal():
+    dashboard = ["POPULATION  HOST", "linux ok"]
+    status = "⠋ RUNNING · scanning linux host"
+    wide, _, _, logo_count = framed_lines(status, [], 14, 80, ViewState(), dashboard, False)
+    assert logo_count == 2
+    assert wide[0].startswith(LOGO[0])
+    assert "⠋ RUNNING" in wide[0]
+    assert wide[1].startswith(LOGO[1])
+    assert "scanning linux host" in wide[1]
+    assert wide[2].startswith("┌────")
+    narrow, _, _, logo_count = framed_lines(status, [], 14, 40, ViewState(), dashboard, False)
+    assert logo_count == 0
+    assert "SMART GATHER" in narrow[0]
+    assert "RUNNING" in narrow[0]
+    assert "scanning linux host" in narrow[1]
+    assert narrow[2].startswith("┌────")
 
 
 def test_schedule_screen_scrolls_rows_and_columns(mocker):
@@ -333,6 +385,7 @@ def test_draw_screen_pins_footer_and_clips_to_terminal(mocker):
         (1, 0, "new"),
         (2, 0, "q quit  ↑/↓"),
     ]
+    screen.move.assert_called_once_with(0, 11)
 
 
 def test_dashboard_uses_one_row_per_population_and_optional_last_age():
@@ -403,8 +456,29 @@ def test_framed_dashboard_colors_follow_pane_offset(mocker):
         dashboard_rows=rows,
         cell_attrs={"partial": 3, "ok": 4},
     )
-    screen.addstr.assert_any_call(5, 13, "1/2 seen 1 fail", 3)
-    screen.addstr.assert_any_call(5, 55, "ok", 4)
+    screen.addstr.assert_any_call(4, 13, "1/2 seen 1 fail", 3)
+    screen.addstr.assert_any_call(4, 55, "ok", 4)
+
+
+def test_paused_header_highlights_state_without_painting_a_full_bar(mocker):
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (20, 111)
+    draw_screen(
+        screen,
+        "|| PAUSED",
+        [],
+        ViewState(),
+        dashboard=["POPULATION  HOST", "linux ok"],
+        paused=True,
+        bar_attr=7,
+        logo_attr=8,
+    )
+    screen.addstr.assert_any_call(0, 0, LOGO[0], 8)
+    screen.addstr.assert_any_call(0, max(map(len, LOGO)) + 3, "|| PAUSED", 7)
+    assert not any(
+        call.args[0] == 0 and len(call.args) == 4 and len(call.args[2]) >= 100
+        for call in screen.addstr.call_args_list
+    )
 
 
 @pytest.mark.parametrize(

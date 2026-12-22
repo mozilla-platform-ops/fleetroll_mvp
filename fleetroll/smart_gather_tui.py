@@ -16,6 +16,15 @@ LOGO = (
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
+def refresh_screen(screen) -> None:
+    """Keep an unavoidable terminal cursor away from dashboard content."""
+    height, width = screen.getmaxyx()
+    if height > 0 and width > 0:
+        with suppress(curses_error):
+            screen.move(0, width - 1)
+    screen.refresh()
+
+
 @dataclass(frozen=True)
 class DashboardCell:
     label: str
@@ -98,7 +107,7 @@ def draw_schedule_screen(
     height, width = screen.getmaxyx()
     screen.erase()
     if height <= 0 or width <= 1:
-        screen.refresh()
+        refresh_screen(screen)
         return
     heading = (
         f" SCHEDULE DETAILS  |  {state}  |  all populations"
@@ -119,7 +128,41 @@ def draw_schedule_screen(
                 screen.addstr(row, 0, text[: width - 1].ljust(width - 1), bar_attr)
             else:
                 screen.addstr(row, 0, text[horizontal : horizontal + width - 1])
-    screen.refresh()
+    refresh_screen(screen)
+
+
+def draw_events_screen(
+    screen,
+    events: Sequence[str],
+    scroll: int,
+    horizontal: int,
+    *,
+    bar_attr: int | None = None,
+) -> None:
+    """Draw the full event history, following the newest events by default."""
+    height, width = screen.getmaxyx()
+    screen.erase()
+    if height <= 0 or width <= 1:
+        refresh_screen(screen)
+        return
+    capacity = max(0, height - 2)
+    end = max(0, len(events) - max(0, scroll))
+    selected = events[max(0, end - capacity) : end]
+    heading = " EVENTS  |  " + ("SCROLLED" if scroll else "FOLLOWING")
+    footer = " Esc/e back  ↑/↓ scroll  ←/→ columns  End follow  Space pause/resume  q quit"
+    lines = [heading, *selected, *("" for _ in range(capacity - len(selected)))]
+    if height > 1:
+        lines.append(footer)
+    for row, line in enumerate(lines):
+        with suppress(curses_error):
+            if row in (0, height - 1):
+                if bar_attr is not None:
+                    screen.addstr(row, 0, line[: width - 1].ljust(width - 1), bar_attr)
+                else:
+                    screen.addstr(row, 0, line[: width - 1])
+            else:
+                screen.addstr(row, 0, line.replace("\n", " ")[horizontal : horizontal + width - 1])
+    refresh_screen(screen)
 
 
 def _age(value: datetime | None, now: datetime, *, future: bool = False) -> str:
@@ -148,11 +191,10 @@ def watcher_header(
     frame: int,
 ) -> str:
     """Describe the actual watcher state without animating a paused watcher."""
-    title = " ✦ SMART GATHER  |  "
     if failure:
-        return f"{title}STOPPED · {failure}"
+        return f"STOPPED · {failure}"
     if paused:
-        return f"{title}|| PAUSING · current scan finishing" if active else f"{title}|| PAUSED"
+        return "|| PAUSING · current scan finishing" if active else "|| PAUSED"
     spinner = SPINNER[frame % len(SPINNER)]
     if active:
         name = (
@@ -162,11 +204,12 @@ def watcher_header(
             if target
             else "scan"
         )
-        return f"{title}{spinner} RUNNING · scanning {name}"
+        return f"{spinner} RUNNING · scanning {name}"
     due = [cell.next for row in rows for cell in (row.host, row.tc) if cell and cell.next]
     if not due:
-        return f"{title}{spinner} RUNNING · evaluating schedule"
-    return f"{title}{spinner} RUNNING · next scan {_age(min(due), now, future=True)} · next evaluation ~1s"
+        return f"{spinner} RUNNING · waiting for schedule"
+    next_scan = _age(min(due), now, future=True)
+    return f"{spinner} RUNNING · next scan {'now' if next_scan == 'now' else f'in {next_scan}'}"
 
 
 def dashboard_cell_label(cell: DashboardCell, width: int, *, host: bool = False) -> str:
@@ -291,24 +334,37 @@ def framed_lines(
             events,
             height,
             width,
-            scroll=view.scroll,
+            scroll=0,
             dashboard=dashboard[view.dashboard_scroll :],
             paused=paused,
         )
         return lines, 1, 0, 0
     body_width = width - 4
-    max_dashboard_height = height - 5  # two bars, plus a three-row event pane
+    state, _, activity = status.partition(" · ")
+    logo_width = max(map(len, LOGO))
     use_logo = (
-        bool(dashboard)
-        and all(len(line) <= body_width for line in LOGO)
-        and (2 + len(LOGO) + len(dashboard) <= max_dashboard_height)
+        bool(dashboard) and logo_width + 3 + len(state) <= width and height >= len(LOGO) + 3 + 3 + 1
     )
-    logo = list(LOGO) if use_logo else []
-    available_rows = max(0, max_dashboard_height - 2 - len(logo))
+    if use_logo:
+        header = [
+            (LOGO[0] + "   " + state)[:width],
+            (LOGO[1].ljust(logo_width + 3) + activity)[:width],
+        ]
+    else:
+        prefix = "✦ SMART GATHER  |  "
+        if activity and len(prefix) + len(status) > width and height >= 9:
+            header = [(prefix + state)[:width], activity[:width]]
+        else:
+            header = [(prefix + status)[:width]]
+    # Keep the population table visible first; use remaining space for events.
+    wanted_events = 3 + max(0, height - 24) // 8
+    max_dashboard_height = height - len(header) - 4
+    available_rows = max(0, max_dashboard_height - 2)
     shown = list(dashboard[view.dashboard_scroll : view.dashboard_scroll + available_rows])
-    top_height = 2 + len(logo) + len(shown)
+    top_height = 2 + len(shown)
     top_height = max(3, top_height)
-    event_height = height - 2 - top_height
+    event_capacity = min(wanted_events, height - len(header) - 1 - top_height - 2)
+    top_height = height - len(header) - 1 - event_capacity - 2
 
     def border(title: str) -> str:
         label = f" {title} "
@@ -318,27 +374,24 @@ def framed_lines(
         return "│ " + line[:body_width].ljust(body_width) + " │"
 
     bottom = "└" + "─" * (width - 2) + "┘"
-    result = [status[:width], border("Smart Gather")]
-    result.extend(inside(line) for line in logo)
+    result = [*header, "┌" + "─" * (width - 2) + "┐"]
     result.extend(inside(line) for line in shown)
-    result.extend(inside("") for _ in range(top_height - 2 - len(logo) - len(shown)))
-    result.extend([bottom, border("Events" if view.scroll == 0 else "Events (paused)")])
-    event_capacity = event_height - 2
-    end = max(0, len(events) - max(0, view.scroll))
-    selected = events[max(0, end - event_capacity) : end]
+    result.extend(inside("") for _ in range(top_height - 2 - len(shown)))
+    result.extend([bottom, border("Recent events")])
+    selected = events[max(0, len(events) - event_capacity) :]
     result.extend(inside(line.replace("\n", " ")) for line in selected)
     result.extend(inside("") for _ in range(event_capacity - len(selected)))
     result.append(bottom)
     help_line = (
         (
             ("Space resume" if paused else "Space pause")
-            + "  q quit  s schedule  Tab pane  ↑/↓ scroll  [/] groups  End follow"
+            + "  q quit  s schedule  e events  ↑/↓ groups  [/] groups"
         )
         if paused is not None
         else "q quit"
     )
     result.append(help_line[:width])
-    return result, 2 + len(logo), len(shown), len(logo)
+    return result, len(header) + 1, len(shown), len(LOGO) if use_logo else 0
 
 
 def screen_lines(
@@ -376,7 +429,7 @@ def screen_lines(
         "q quit  ↑/↓ scroll  End latest"
         if paused is None
         else ("Space resume" if paused else "Space pause")
-        + "  q quit  s schedule  ↑/↓ events  [/] groups  End latest"
+        + "  q quit  s schedule  e events  ↑/↓ groups  [/] groups"
     )
     result.append(help_line[:width])
     return result
@@ -407,29 +460,28 @@ def draw_screen(
     )
     for row, line in enumerate(lines):
         with suppress(curses_error):
-            if bar_attr is not None and (row == 0 or row == height - 1):
+            if bar_attr is not None and row == height - 1:
                 screen.addstr(row, 0, line.ljust(max(0, width - 1)), bar_attr)
+            elif bar_attr is not None and row == 0 and not framed:
+                screen.addstr(row, 0, line, bar_attr)
             else:
                 screen.addstr(row, 0, line)
     if framed and logo_attr is not None:
         for index in range(logo_count):
             with suppress(curses_error):
-                screen.addstr(2 + index, 2, LOGO[index], logo_attr)
+                screen.addstr(index, 0, LOGO[index], logo_attr)
+    if framed and bar_attr is not None:
+        state = status.partition(" · ")[0]
+        status_col = max(map(len, LOGO)) + 3 if logo_count else len("✦ SMART GATHER  |  ")
+        with suppress(curses_error):
+            screen.addstr(0, status_col, state[: max(0, text_width - status_col)], bar_attr)
     if framed and accent_attr is not None:
-        focused_row = (
-            1
-            if view.focus == "dashboard"
-            else next(
-                (index for index, line in enumerate(lines) if line.startswith("┌─ Events")), 1
-            )
-        )
+        focused_row = dashboard_start - 1
         with suppress(curses_error):
             screen.addstr(
                 focused_row,
-                2,
-                " Smart Gather "
-                if view.focus == "dashboard"
-                else (" Events " if view.scroll == 0 else " Events (paused) "),
+                0,
+                lines[focused_row],
                 accent_attr,
             )
     if cell_attrs:
@@ -481,4 +533,4 @@ def draw_screen(
                             ],
                             attr,
                         )
-    screen.refresh()
+    refresh_screen(screen)

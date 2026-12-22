@@ -1,6 +1,7 @@
 """Terminal smoke coverage for smart gather with mocked collectors."""
 
 import shlex
+import subprocess
 
 import pytest
 
@@ -47,14 +48,35 @@ def test_starts_running_with_dashboard_and_colored_status(tmp_path):
         assert session.wait_for("linux", timeout=10)
         assert session.wait_for("FREQ", timeout=10)
         assert session.wait_for("Space pause", timeout=10)
-        assert session.wait_for("Events", timeout=10)
+        assert session.wait_for("Recent events", timeout=10)
         assert session.wait_until(lambda: (tmp_path / "host-scan-called").exists(), timeout=10)
         display = session.capture()
         assert "github" in display
-        assert "SMART GATHER" in display.splitlines()[0]
+        assert "▄▀▀ █▄░▄█" in display.splitlines()[0]
         assert "RUNNING" in display.splitlines()[0]
+        assert "next evaluation" not in display
+        cursor = subprocess.run(
+            session._tmux("display-message", "-p", "-t", session.name, "#{cursor_flag}"),  # noqa: SLF001
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert cursor.stdout.strip() == "0"
         assert "\x1b[" in session.capture(with_escapes=True)
         assert not (tmp_path / ".fleetroll" / "fleetroll.db").exists()
+        session.send_keys("e")
+        assert session.wait_for("EVENTS  |  FOLLOWING", timeout=10)
+        assert session.wait_for("Esc/e back", timeout=10)
+        session.send_keys("Up")
+        assert session.wait_for("EVENTS  |  SCROLLED", timeout=10)
+        session.send_keys("End")
+        assert session.wait_for("EVENTS  |  FOLLOWING", timeout=10)
+        session.send_keys("Escape")
+        assert session.wait_for("Recent events", timeout=10)
+        session.send_keys("e")
+        assert session.wait_for("EVENTS  |  FOLLOWING", timeout=10)
+        session.send_keys("e")
+        assert session.wait_for("Recent events", timeout=10)
         session.send_keys("Space")
         assert session.wait_for("PAUSED", timeout=10)
         session.send_keys("s")
@@ -65,15 +87,15 @@ def test_starts_running_with_dashboard_and_colored_status(tmp_path):
         assert "linux" in schedule
         assert "github" in schedule
         session.send_keys("Escape")
-        assert session.wait_for("Events", timeout=10)
+        assert session.wait_for("Recent events", timeout=10)
         session.send_keys("q")
 
 
 def test_bordered_panes_and_logo_on_large_terminal(tmp_path):
     command = mocked_command(tmp_path)
     with TmuxSession(command, cols=110, rows=20, env={"HOME": str(tmp_path)}) as session:
-        assert session.wait_for("Smart Gather", timeout=10)
-        assert session.wait_for("Events", timeout=10)
+        assert session.wait_for("POPULATION", timeout=10)
+        assert session.wait_for("Recent events", timeout=10)
         assert session.wait_for("linux", timeout=10)
         frame = session.capture()
         assert "▄▀▀ █▄░▄█" in frame

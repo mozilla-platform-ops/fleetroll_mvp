@@ -48,24 +48,26 @@ next due times. Interruptions and partial batches leave unattempted hosts due.
 
 ## Operator output
 
-In a terminal, the watcher uses a fixed status line, a bordered dashboard with a
-two-line logo when space permits, a bordered scrolling event pane, and a fixed
-key-help line. The event pane fills the remaining space. Tab changes the focused
-pane; arrow keys scroll it and End returns to following events. The logo and
+In a terminal, the watcher places a two-line logo and live status above bordered
+population and recent-event panes, with a fixed key-help line. The recent pane
+follows the latest events, showing at least three when space permits and growing
+on taller terminals; the population pane fills the remaining height. Press `e`
+for the full event history; arrow keys scroll,
+End follows the latest events, and `e` or Esc returns to the dashboard. The logo and
 frames fall back to a compact display on small terminals.
 Without a terminal on either standard input or output, it prints event lines
 instead of starting curses.
 
 The interactive watcher starts running. Space pauses or resumes scanning; an
-in-flight scan finishes before the pause takes effect. The paused bar uses a
+in-flight scan finishes before the pause takes effect. The paused status uses a
 distinct color and the event log records pause and resume transitions. While
-running, the bar animates and shows the current scan or the next due scan;
+running, the status animates and shows the current scan or the next due scan;
 the idle scheduler waits about a second between checks. The dashboard shows one
 row per platform with host and Taskcluster state and next due times, and a
 separate shared GitHub row. Wide terminals also show the most recent attempt age.
 The host count represents hosts with at least one successful watcher observation,
 with current failures shown separately. Taskcluster status summarizes its
-individual host schedules. The event pane fills remaining rows. On short
+individual host schedules. On short
 terminals `[` and `]` scroll the dashboard without moving the fixed bars.
 
 The dashboard's FREQ columns show normal policy: focused host populations are

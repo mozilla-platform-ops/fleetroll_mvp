@@ -14,7 +14,12 @@ from fleetroll.smart_gather import (
     load_inventories,
     schedule_host,
 )
-from fleetroll.smart_gather_runtime import Watcher, capture_collector_output, run_watcher
+from fleetroll.smart_gather_runtime import (
+    Watcher,
+    capture_collector_output,
+    hidden_cursor,
+    run_watcher,
+)
 
 
 def test_preview_reads_inventory_without_creating_state(tmp_path, monkeypatch):
@@ -171,6 +176,20 @@ def test_tc_missing_outcomes_back_off_batch_and_leave_hosts_due(tmp_path, monkey
     assert store.get_source("a", "tc_host", Priority.FOCUS).last_attempt is None
     assert watcher.due_tc_hosts(store, "linux", ["a", "b"], Priority.FOCUS, gate.last_attempt) == []
     store.close()
+
+
+def test_cursor_visibility_is_restored_and_unsupported_terminals_are_tolerated(mocker):
+    import curses
+
+    curs_set = mocker.patch("fleetroll.smart_gather_runtime.curses.curs_set", return_value=2)
+    with hidden_cursor():
+        curs_set.assert_called_once_with(0)
+    assert curs_set.call_args_list == [mocker.call(0), mocker.call(2)]
+    curs_set.reset_mock(side_effect=True)
+    curs_set.side_effect = curses.error
+    with hidden_cursor():
+        pass
+    curs_set.assert_called_once_with(0)
 
 
 def test_collector_captures_existing_stderr_logging_handler():
