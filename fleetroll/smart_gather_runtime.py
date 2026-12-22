@@ -211,15 +211,25 @@ class Watcher:
             if failures:
                 label += f" {failures} fail"
             tc = store.get_source(platform, "tc", priority)
+            tc_states = store.get_sources(hosts, "tc_host", priority)
+            tc_attempted = sum(state.last_attempt is not None for state in tc_states.values())
+            tc_failures = sum(state.consecutive_failures > 0 for state in tc_states.values())
+            tc_successes = sum(state.last_success is not None for state in tc_states.values())
             tc_label = (
-                "unknown"
-                if tc.last_attempt is None
-                else tc.outcome or ("failed" if tc.consecutive_failures else "ok")
+                (tc.outcome or ("failed" if tc.consecutive_failures else "ok"))
+                if not tc_attempted and tc.last_attempt is not None
+                else "unknown"
+                if not tc_attempted
+                else "failed"
+                if tc_failures == len(hosts)
+                else "partial"
+                if tc_failures or tc_successes < len(hosts)
+                else "ok"
             )
-            tc_decision = schedule_host(tc, now, self.policy)
+            tc_next = self.next_tc_attempt(store, platform, hosts, priority, now, tc_states)
             tc_state = tc_label
-            if tc.consecutive_failures and tc.last_attempt:
-                tc_state += f" (retry {interval_label(tc_decision.due_at - tc.last_attempt)})"
+            if tc_failures:
+                tc_state += f" ({tc_failures} retrying)"
             details.append(
                 ScheduleDetail(
                     platform,
@@ -228,7 +238,7 @@ class Watcher:
                     "-",
                     retry,
                     tc.last_attempt,
-                    tc_decision.due_at,
+                    tc_next,
                     tc_state,
                 )
             )
@@ -247,7 +257,7 @@ class Watcher:
                     DashboardCell(
                         tc_label,
                         tc.last_attempt,
-                        tc_decision.due_at,
+                        tc_next,
                         frequency=interval_label(normal),
                     ),
                 )
@@ -289,6 +299,40 @@ class Watcher:
             self.dashboard = rows
             self.schedule_details = details
             self.coverage = coverage
+
+    def next_tc_attempt(
+        self,
+        store: ScheduleStore,
+        platform: str,
+        hosts: list[str],
+        priority: Priority,
+        now: datetime,
+        states=None,
+    ) -> datetime:
+        """Find the earliest eligible TC host, respecting only collector-wide failures."""
+        states = states if states is not None else store.get_sources(hosts, "tc_host", priority)
+        due = min(
+            (schedule_host(state, now, self.policy).due_at for state in states.values()),
+            default=datetime.max.replace(tzinfo=UTC),
+        )
+        gate = schedule_host(store.get_source(platform, "tc_batch", priority), now, self.policy)
+        return max(due, gate.due_at) if gate.reason == "failure backoff" else due
+
+    def due_tc_hosts(
+        self,
+        store: ScheduleStore,
+        platform: str,
+        hosts: list[str],
+        priority: Priority,
+        now: datetime,
+    ) -> list[str]:
+        """Choose only TC hosts due now, unless a collector-wide retry gate applies."""
+        states = store.get_sources(hosts, "tc_host", priority)
+        if self.next_tc_attempt(store, platform, hosts, priority, now, states) > now:
+            return []
+        return [
+            host for host in hosts if schedule_host(states[host], now, self.policy).due_at <= now
+        ]
 
     def emit(self, line: str, *, display: str | None = None) -> None:
         if display is None:
@@ -408,6 +452,7 @@ class Watcher:
         succeeded = 0
         failed = 0
         warnings: tuple[str, ...] = ()
+        tc_result = None
         try:
             with capture_collector_output(output, diagnostics):
                 if source == "tc":
@@ -417,6 +462,7 @@ class Watcher:
                         raise_on_failure=False,
                     )
                     attempted, succeeded, failed = tc.attempted, tc.collected, tc.failed
+                    tc_result = tc
                     warnings = tc.warnings
                     if tc.api_errors or tc.task_status_errors:
                         error = (
@@ -424,21 +470,50 @@ class Watcher:
                             f"{tc.task_status_errors} task status errors"
                         )
                 else:
-                    result = do_github_fetch(override_delay=True, quiet=True)
+                    result = do_github_fetch(
+                        override_delay=True,
+                        quiet=True,
+                        scope_hosts=sorted(
+                            {host for group in self.inventories.values() for host in group}
+                        ),
+                    )
                     error = "; ".join(result.errors)
+                    unknown = result.unknown_scope
                     attempted = result.branches_requested + 1  # Windows pool data is one source.
                     succeeded = result.branches_found + int(result.pools_found > 0)
                     failed = max(0, attempted - succeeded)
+                    attempted += unknown
         except Exception as exc:
             error = str(exc) or type(exc).__name__
             attempted = len(hosts) if source == "tc" else 1
             unknown = attempted
         end = datetime.now(UTC)
+        if source == "tc":
+            good = set(tc_result.successful_hosts) if tc_result else set()
+            bad = set(tc_result.failed_hosts) if tc_result else set()
+            complete = (
+                tc_result is not None
+                and not (good & bad)
+                and good | bad == set(hosts)
+                and len(good) == tc_result.collected
+                and len(bad) == tc_result.failed
+                and tc_result.attempted == len(hosts)
+            )
+            if complete and tc_result is not None:
+                # A task-status error lacks per-host attribution; avoid treating
+                # any affected batch member as fully fresh until attribution exists.
+                outcomes = {
+                    host: host in good and not tc_result.task_status_errors for host in hosts
+                }
+                store.record_source_results("tc_host", end, outcomes)
+            else:
+                error = error or "Taskcluster collector did not return per-host outcomes"
+            store.record_source(population, "tc_batch", end, succeeded=bool(complete))
         store.record_source(
             population,
             source,
             end,
-            succeeded=not error and not failed and not unknown,
+            succeeded=not error and not failed and (source == "github" or not unknown),
             outcome=(
                 "partial"
                 if succeeded and (error or failed or unknown)
@@ -454,6 +529,7 @@ class Watcher:
             detail = self.details(
                 error
                 + "\n"
+                + (f"{unknown} unknown scope or collection results\n" if unknown else "")
                 + "; ".join(warnings)
                 + "\n"
                 + diagnostics.getvalue()
@@ -464,9 +540,13 @@ class Watcher:
             if population == "all" or population in self.focused
             else Priority.INFREQUENT
         )
-        next_due = schedule_host(
-            store.get_source(population, source, priority), end, self.policy
-        ).due_at
+        next_due = (
+            self.next_tc_attempt(store, population, self.inventories[population], priority, end)
+            if source == "tc"
+            else schedule_host(
+                store.get_source(population, source, priority), end, self.policy
+            ).due_at
+        )
         self.emit_scan(
             ScanSummary(
                 end,
@@ -512,14 +592,9 @@ class Watcher:
                     batch_ready = gate.reason != "failure backoff" or gate.due_at <= now
                     if due and batch_ready and not self.stop.is_set():
                         self.run_scan(self.host_scan, store, platform, due[:20])
-                    if (
-                        not self.stop.is_set()
-                        and schedule_host(
-                            store.get_source(platform, "tc", priority), now, self.policy
-                        ).due_at
-                        <= now
-                    ):
-                        self.run_scan(self.source_scan, store, platform, "tc", hosts)
+                    tc_due = self.due_tc_hosts(store, platform, hosts, priority, now)
+                    if tc_due and not self.stop.is_set():
+                        self.run_scan(self.source_scan, store, platform, "tc", tc_due)
                 if (
                     not self.stop.is_set()
                     and schedule_host(

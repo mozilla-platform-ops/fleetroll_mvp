@@ -27,7 +27,7 @@ def hosts_scan(hosts, args):
 
 def tc_scan(args, **kwargs):
     count = len(args.hosts)
-    return TcFetchResult(count, count, 0, 0, 0, ())
+    return TcFetchResult(count, count, 0, 0, 0, (), tuple(args.hosts), ())
 
 runtime.cmd_host_audit_batch = hosts_scan
 runtime.cmd_tc_fetch = tc_scan

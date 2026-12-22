@@ -49,6 +49,8 @@ class TcFetchResult:
     api_errors: int
     task_status_errors: int
     warnings: tuple[str, ...]
+    successful_hosts: tuple[str, ...] = ()
+    failed_hosts: tuple[str, ...] = ()
 
 
 def build_task_run_cache(
@@ -895,6 +897,8 @@ def cmd_tc_fetch(
             api_errors=api_errors,
             task_status_errors=task_status_errors,
             warnings=tuple(resolution_warnings),
+            successful_hosts=tuple(sorted(written_hosts)),
+            failed_hosts=tuple(failed_hosts),
         )
     finally:
         db_conn.close()

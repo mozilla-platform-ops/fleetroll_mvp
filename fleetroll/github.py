@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import hashlib
 import logging
 import re
 import sqlite3
@@ -35,6 +37,7 @@ class GithubFetchResult:
     branches_found: int = 0
     pools_found: int = 0
     errors: tuple[str, ...] = ()
+    unknown_scope: int = 0
 
 
 def _github_headers(token: str | None = None) -> dict[str, str]:
@@ -70,7 +73,9 @@ def parse_github_repo_url(url: str) -> tuple[str, str] | None:
     return (owner, repo)
 
 
-def collect_repo_branches(overrides_dir: Path) -> dict[tuple[str, str], set[str]]:
+def collect_repo_branches(
+    overrides_dir: Path, *, override_shas: set[str] | None = None
+) -> dict[tuple[str, str], set[str]]:
     """Scan override files to discover unique (owner, repo) -> branches mapping.
 
     Args:
@@ -95,6 +100,16 @@ def collect_repo_branches(overrides_dir: Path) -> dict[tuple[str, str], set[str]
             if not item.is_file():
                 continue
 
+            if override_shas is not None:
+                candidates = [sha for sha in override_shas if sha.startswith(item.name)]
+                if not candidates:
+                    continue
+                try:
+                    if hashlib.sha256(item.read_bytes()).hexdigest() not in candidates:
+                        continue
+                except OSError:
+                    continue
+
             override_info = parse_override_file(item)
             if not override_info:
                 continue
@@ -114,6 +129,52 @@ def collect_repo_branches(overrides_dir: Path) -> dict[tuple[str, str], set[str]
         logger.exception("Error scanning overrides directory")
 
     return repo_branches
+
+
+def observed_override_shas(conn: sqlite3.Connection, hosts: list[str]) -> tuple[set[str], int]:
+    """Return known override hashes and count hosts with uncertain current evidence."""
+    from .configuration_evidence import usable_component
+    from .db import get_latest_host_observations
+
+    hashes: set[str] = set()
+    unknown = 0
+    for start in range(0, len(hosts), 400):
+        latest, latest_ok = get_latest_host_observations(conn, hosts[start : start + 400])
+        for host in hosts[start : start + 400]:
+            record = latest.get(host) or latest_ok.get(host) or {}
+            observed = record.get("observed") or {}
+            evidence = observed.get("configuration_evidence") or {}
+            component = (evidence.get("components") or {}).get("override") or {}
+            current = record.get("ok") is True and usable_component(component)
+            if not current:
+                unknown += 1
+                component = (evidence.get("retained_components") or {}).get("override") or {}
+                if not usable_component(component):
+                    previous = (latest_ok.get(host) or {}).get("observed") or {}
+                    previous_evidence = previous.get("configuration_evidence") or {}
+                    component = (previous_evidence.get("components") or {}).get("override") or {}
+                    if not usable_component(component):
+                        component = (previous_evidence.get("retained_components") or {}).get(
+                            "override"
+                        ) or {}
+            if usable_component(component) and component.get("status") == "present":
+                sha = component.get("sha256")
+                if isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{64}", sha):
+                    hashes.add(sha)
+                elif current:
+                    unknown += 1
+    return hashes, unknown
+
+
+def missing_override_artifacts(overrides_dir: Path, hashes: set[str]) -> int:
+    """Count known hashes whose cached content cannot be verified."""
+    found: set[str] = set()
+    with contextlib.suppress(OSError):
+        for item in overrides_dir.iterdir():
+            if item.is_file() and any(sha.startswith(item.name) for sha in hashes):
+                with contextlib.suppress(OSError):
+                    found.add(hashlib.sha256(item.read_bytes()).hexdigest())
+    return len(hashes - found)
 
 
 def fetch_branch_shas(
@@ -254,7 +315,9 @@ def should_fetch(db_conn: sqlite3.Connection) -> bool:
         return True
 
 
-def do_github_fetch(*, override_delay: bool = False, quiet: bool = False) -> GithubFetchResult:
+def do_github_fetch(
+    *, override_delay: bool = False, quiet: bool = False, scope_hosts: list[str] | None = None
+) -> GithubFetchResult:
     """Fetch GitHub branch refs and write to SQLite database.
 
     Args:
@@ -303,7 +366,11 @@ def do_github_fetch(*, override_delay: bool = False, quiet: bool = False) -> Git
         # Collect repos and branches from overrides
         if not quiet:
             click.echo("Scanning overrides for GitHub repos/branches...")
-        repo_branches = collect_repo_branches(overrides_dir)
+        override_shas, unknown_scope = (
+            observed_override_shas(db_conn, scope_hosts) if scope_hosts is not None else (None, 0)
+        )
+        repo_branches = collect_repo_branches(overrides_dir, override_shas=override_shas)
+        unknown_scope += missing_override_artifacts(overrides_dir, override_shas or set())
 
         if not quiet:
             click.echo(f"Found {len(repo_branches)} unique repo(s)")
@@ -410,6 +477,7 @@ def do_github_fetch(*, override_delay: bool = False, quiet: bool = False) -> Git
             branches_found=branches_found,
             pools_found=pools_written,
             errors=tuple(errors),
+            unknown_scope=unknown_scope,
         )
     finally:
         db_conn.close()

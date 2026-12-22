@@ -76,6 +76,7 @@ def schedule_detail_lines(
         [
             "",
             "Host NEXT is the earliest eligible attempt; hosts have individual schedules.",
+            "TC NEXT is the earliest eligible host; LAST is the most recent batch.",
             "Observed means a successful smart-gather host scan; other observations are not counted.",
             "Observed and failing can overlap. Retries back off after consecutive failures.",
             "LAST for hosts is the most recent batch attempt, not a complete fleet scan.",

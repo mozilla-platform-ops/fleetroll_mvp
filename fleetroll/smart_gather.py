@@ -300,6 +300,33 @@ class ScheduleStore:
             outcome=row[3],
         )
 
+    def get_sources(
+        self, populations: list[str], source: str, priority: Priority
+    ) -> dict[str, HostSchedule]:
+        """Read independent source schedules in bounded batches."""
+        result = {population: HostSchedule(priority) for population in populations}
+        if self.conn is None:
+            return result
+        for start in range(0, len(populations), 400):
+            batch = populations[start : start + 400]
+            placeholders = ",".join("?" for _ in batch)
+            outcome = "outcome" if self.source_has_outcome else "NULL"
+            query = (
+                "SELECT population, last_attempt, failures, last_success, "  # noqa: S608 - fixed identifiers and placeholders only
+                f"{outcome} FROM source_schedule WHERE source = ? AND population IN ({placeholders})"
+            )
+            for population, attempted, failures, success, status in self.conn.execute(
+                query, (source, *batch)
+            ):
+                result[population] = HostSchedule(
+                    priority,
+                    datetime.fromisoformat(attempted),
+                    failures,
+                    last_success=datetime.fromisoformat(success) if success else None,
+                    outcome=status,
+                )
+        return result
+
     def record_source(
         self,
         population: str,
@@ -334,4 +361,33 @@ class ScheduleStore:
                     succeeded,
                     succeeded,
                 ),
+            )
+
+    def record_source_results(self, source: str, at: datetime, outcomes: dict[str, bool]) -> None:
+        """Atomically record completed per-host source attempts."""
+        if self.conn is None:
+            raise RuntimeError("cannot record in an empty read-only schedule store")
+        timestamp = at.isoformat()
+        with self.conn:
+            self.conn.executemany(
+                """INSERT INTO source_schedule
+                   (population, source, last_attempt, last_success, failures, outcome)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(population, source) DO UPDATE SET
+                     last_attempt = excluded.last_attempt,
+                     last_success = COALESCE(excluded.last_success, source_schedule.last_success),
+                     failures = CASE WHEN excluded.failures = 0 THEN 0
+                                     ELSE source_schedule.failures + 1 END,
+                     outcome = excluded.outcome""",
+                [
+                    (
+                        host,
+                        source,
+                        timestamp,
+                        timestamp if ok else None,
+                        0 if ok else 1,
+                        "ok" if ok else "failed",
+                    )
+                    for host, ok in outcomes.items()
+                ],
             )

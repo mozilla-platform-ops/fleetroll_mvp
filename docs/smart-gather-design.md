@@ -33,6 +33,12 @@ Taskcluster continues when host collection fails; a newly discovered host
 may lack the identity needed for a useful lookup. GitHub collection deduplicates
 repositories and branches and includes Windows pool data. Both collectors
 return structured results so partial failures remain visible and are retried.
+Taskcluster successes and failures have independent per-host schedules: a failed
+lookup backs off without delaying successful hosts. A collector-wide error with no
+reliable per-host results backs off the batch. GitHub watches overrides from the
+latest known evidence for inventory hosts, including retained evidence where the
+latest collection is uncertain; missing evidence or cached content is unknown.
+The standalone GitHub gather continues to scan all cached overrides.
 
 Persist attempts, successes and failure counts with atomic updates and restart
 recovery; calculate next due times from that state. Manual commands run
@@ -58,8 +64,8 @@ the idle scheduler waits about a second between checks. The dashboard shows one
 row per platform with host and Taskcluster state and next due times, and a
 separate shared GitHub row. Wide terminals also show the most recent attempt age.
 The host count represents hosts with at least one successful watcher observation,
-with current failures shown separately; Taskcluster does not invent per-host
-coverage from its batch status. The event pane fills remaining rows. On short
+with current failures shown separately. Taskcluster status summarizes its
+individual host schedules. The event pane fills remaining rows. On short
 terminals `[` and `]` scroll the dashboard without moving the fixed bars.
 
 The dashboard's FREQ columns show normal policy: focused host populations are
@@ -68,6 +74,7 @@ configured interval. Press `s` for all populations' normal, override and retry
 schedules, last/next attempts, source state, and host coverage. Esc returns;
 arrow keys scroll rows and columns on smaller terminals. Host NEXT is the
 earliest eligible attempt, not a claim that the whole population scans then.
+The same applies to Taskcluster NEXT; its LAST is the most recent batch.
 
 The event log has one timestamped summary line per completed scan population
 and collection type, in its own bordered pane. Include the platform, collector, attempted and successful
@@ -80,7 +87,7 @@ polling messages. Handle terminal resizing and small windows without hiding
 failures or corrupting the display.
 
 Mixed successful and unsuccessful results are labeled partial; an entirely
-unsuccessful scan is failed. Partial Taskcluster scans still retry with backoff.
+unsuccessful scan is failed. Failed Taskcluster hosts retry with backoff.
 Recent LAST ages remain at `<1m` until a minute has elapsed.
 The terminal event pane uses compact local-time summaries; `details` points to
 `~/.fleetroll/smart-gather-errors.log`. Non-interactive output retains its full

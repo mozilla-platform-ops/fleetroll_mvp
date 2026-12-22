@@ -81,10 +81,12 @@ def test_tc_fetch_can_leave_github_to_independent_scheduler(tc_env, db_conn):
 
     seed(db_conn, "host.example.com")
     tc_env.return_value = WorkerFetchResult(workers=[worker()], status_errors=0)
-    gather_tc.cmd_tc_fetch(
+    result = gather_tc.cmd_tc_fetch(
         TcFetchArgs(host="host.example.com", verbose=0, quiet=True), fetch_github=False
     )
     do_github_fetch.assert_not_called()
+    assert result.successful_hosts == ("host.example.com",)
+    assert result.failed_hosts == ()
 
 
 def test_tc_fetch_can_return_partial_counts_without_raising(tc_env, db_conn):
@@ -97,6 +99,8 @@ def test_tc_fetch_can_return_partial_counts_without_raising(tc_env, db_conn):
     assert result.attempted == 1
     assert result.collected == 0
     assert result.failed == 1
+    assert result.successful_hosts == ()
+    assert result.failed_hosts == ("host.example.com",)
 
 
 def invoke(hosts, *, tmp_path, quiet=False):

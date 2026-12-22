@@ -7,7 +7,13 @@ from pathlib import Path
 from click.testing import CliRunner
 from fleetroll.cli import cli
 from fleetroll.commands.gather_tc import TcFetchResult
-from fleetroll.smart_gather import Priority, SchedulePolicy, ScheduleStore, load_inventories
+from fleetroll.smart_gather import (
+    Priority,
+    SchedulePolicy,
+    ScheduleStore,
+    load_inventories,
+    schedule_host,
+)
 from fleetroll.smart_gather_runtime import Watcher, capture_collector_output, run_watcher
 
 
@@ -123,12 +129,47 @@ def test_tc_scan_reports_partial_counts_and_schedules_retry(tmp_path, monkeypatc
     watcher = Watcher({"linux": ["a", "b"]}, {"linux"}, SchedulePolicy())
     mocker.patch(
         "fleetroll.smart_gather_runtime.cmd_tc_fetch",
-        return_value=TcFetchResult(2, 1, 1, 0, 0, ()),
+        return_value=TcFetchResult(2, 1, 1, 0, 0, (), ("a",), ("b",)),
     )
     watcher.source_scan(store, "linux", "tc", ["a", "b"])
     assert "linux tc partial 1/2 ok 1 fail" in watcher.events[0]
     assert store.get_source("linux", "tc", Priority.FOCUS).consecutive_failures == 1
     assert store.get_source("linux", "tc", Priority.FOCUS).outcome == "partial"
+    good = store.get_source("a", "tc_host", Priority.FOCUS)
+    bad = store.get_source("b", "tc_host", Priority.FOCUS)
+    assert good.last_success is not None
+    assert bad.consecutive_failures == 1
+    assert bad.last_attempt is not None
+    for offset in (1, 2, 3):
+        store.record_source_results(
+            "tc_host", bad.last_attempt + timedelta(minutes=offset), {"b": False}
+        )
+    after = bad.last_attempt + timedelta(minutes=11)
+    states = store.get_sources(["a", "b"], "tc_host", Priority.FOCUS)
+    assert schedule_host(states["a"], after, watcher.policy).due_at <= after
+    assert schedule_host(states["b"], after, watcher.policy).due_at > after
+    assert (
+        watcher.next_tc_attempt(store, "linux", ["a", "b"], Priority.FOCUS, after, states) <= after
+    )
+    assert watcher.due_tc_hosts(store, "linux", ["a", "b"], Priority.FOCUS, after) == ["a"]
+    store.close()
+
+
+def test_tc_missing_outcomes_back_off_batch_and_leave_hosts_due(tmp_path, monkeypatch, mocker):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    store = ScheduleStore(directory / "schedule.db")
+    watcher = Watcher({"linux": ["a", "b"]}, {"linux"}, SchedulePolicy())
+    mocker.patch(
+        "fleetroll.smart_gather_runtime.cmd_tc_fetch",
+        return_value=TcFetchResult(2, 1, 1, 0, 0, ()),
+    )
+    watcher.source_scan(store, "linux", "tc", ["a", "b"])
+    gate = store.get_source("linux", "tc_batch", Priority.FOCUS)
+    assert gate.consecutive_failures == 1
+    assert store.get_source("a", "tc_host", Priority.FOCUS).last_attempt is None
+    assert watcher.due_tc_hosts(store, "linux", ["a", "b"], Priority.FOCUS, gate.last_attempt) == []
     store.close()
 
 
@@ -178,6 +219,29 @@ def test_github_warning_is_saved_without_corrupting_screen(tmp_path, monkeypatch
     finally:
         logger.removeHandler(handler)
         store.close()
+
+
+def test_github_unknown_scope_is_partial_without_backing_off_successful_fetch(
+    tmp_path, monkeypatch, mocker
+):
+    from fleetroll.github import GithubFetchResult
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    store = ScheduleStore(directory / "schedule.db")
+    watcher = Watcher({"linux": ["a", "b"]}, {"linux"}, SchedulePolicy())
+    fetch = mocker.patch(
+        "fleetroll.smart_gather_runtime.do_github_fetch",
+        return_value=GithubFetchResult(skipped=False, pools_found=1, unknown_scope=1),
+    )
+    watcher.source_scan(store, "all", "github", [])
+    assert fetch.call_args.kwargs["scope_hosts"] == ["a", "b"]
+    state = store.get_source("all", "github", Priority.FOCUS)
+    assert state.outcome == "partial"
+    assert state.consecutive_failures == 0
+    assert "1/2 ok 1 unknown" in watcher.events[0]
+    store.close()
 
 
 def test_github_partial_fetch_is_reported_as_partial(tmp_path, monkeypatch, mocker):
@@ -380,7 +444,8 @@ def test_schedule_details_cover_all_populations_and_actual_retry(tmp_path, monke
     }
     assert details[("linux", "host")].normal == "10m"
     assert details[("linux", "host")].override == "3m"
-    assert details[("linux", "tc")].state == "partial (retry 40m)"
+    assert details[("linux", "tc")].state == "partial"
+    assert details[("linux", "tc")].next == now
     assert details[("mac", "host")].normal == "3d"
     assert watcher.dashboard[0].host.frequency == "mixed"
     assert watcher.dashboard[1].host.frequency == "3d"

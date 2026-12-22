@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import sqlite3
 from unittest.mock import Mock, patch
 
 from fleetroll.github import (
@@ -9,9 +12,54 @@ from fleetroll.github import (
     collect_repo_branches,
     do_github_fetch,
     fetch_branch_shas,
+    missing_override_artifacts,
+    observed_override_shas,
     parse_github_repo_url,
     should_fetch,
 )
+
+
+def test_scoped_overrides_ignore_historical_files_and_verify_content(tmp_path):
+    active = "PUPPET_REPO=https://github.com/active/repo\nPUPPET_BRANCH=main\n"
+    old = "PUPPET_REPO=https://github.com/old/repo\nPUPPET_BRANCH=old\n"
+    active_sha = hashlib.sha256(active.encode()).hexdigest()
+    old_sha = hashlib.sha256(old.encode()).hexdigest()
+    (tmp_path / active_sha[:12]).write_text(active)
+    (tmp_path / old_sha[:12]).write_text(old)
+    result = collect_repo_branches(tmp_path, override_shas={active_sha})
+    assert result[("active", "repo")] == {"main"}
+    assert ("old", "repo") not in result
+    assert ("old", "repo") in collect_repo_branches(tmp_path)
+    assert missing_override_artifacts(tmp_path, {active_sha, "a" * 64}) == 1
+    (tmp_path / active_sha[:12]).write_text(old)
+    assert ("active", "repo") not in collect_repo_branches(tmp_path, override_shas={active_sha})
+    assert missing_override_artifacts(tmp_path, {active_sha}) == 1
+
+
+def test_observed_override_scope_keeps_retained_evidence_and_counts_unknown():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE host_observations (host TEXT, ts TEXT, ok INTEGER, data TEXT)")
+    component = {
+        "status": "present",
+        "consistency": "stable",
+        "observed_at": "2026-01-01T00:00:00+00:00",
+        "sha256": "a" * 64,
+    }
+    for host, ok, evidence in (
+        ("known", True, {"components": {"override": component}}),
+        ("failed", False, {"retained_components": {"override": component}}),
+        ("absent", True, {"components": {"override": {**component, "status": "absent"}}}),
+    ):
+        record = {"ok": ok, "observed": {"configuration_evidence": evidence}}
+        conn.execute(
+            "INSERT INTO host_observations VALUES (?, ?, ?, ?)",
+            (host, "2026-01-01", ok, json.dumps(record)),
+        )
+    hashes, unknown = observed_override_shas(conn, ["known", "failed", "absent", "missing"])
+    assert hashes == {"a" * 64}
+    assert unknown == 2
+    conn.close()
 
 
 class TestGithubHeaders:
