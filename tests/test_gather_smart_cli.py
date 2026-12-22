@@ -4,6 +4,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 from fleetroll.cli import cli
 from fleetroll.commands.gather_tc import TcFetchResult
@@ -19,6 +20,7 @@ from fleetroll.smart_gather_runtime import (
     capture_collector_output,
     hidden_cursor,
     run_watcher,
+    tc_recovery_candidates,
 )
 
 
@@ -166,6 +168,7 @@ def test_tc_missing_outcomes_back_off_batch_and_leave_hosts_due(tmp_path, monkey
     directory.mkdir()
     store = ScheduleStore(directory / "schedule.db")
     watcher = Watcher({"linux": ["a", "b"]}, {"linux"}, SchedulePolicy())
+    watcher.tc_rechecks = {"a"}
     mocker.patch(
         "fleetroll.smart_gather_runtime.cmd_tc_fetch",
         return_value=TcFetchResult(2, 1, 1, 0, 0, ()),
@@ -173,8 +176,111 @@ def test_tc_missing_outcomes_back_off_batch_and_leave_hosts_due(tmp_path, monkey
     watcher.source_scan(store, "linux", "tc", ["a", "b"])
     gate = store.get_source("linux", "tc_batch", Priority.FOCUS)
     assert gate.consecutive_failures == 1
+    assert watcher.tc_rechecks == {"a"}
     assert store.get_source("a", "tc_host", Priority.FOCUS).last_attempt is None
     assert watcher.due_tc_hosts(store, "linux", ["a", "b"], Priority.FOCUS, gate.last_attempt) == []
+    store.close()
+
+
+def test_task_error_does_not_back_off_successful_hosts_and_is_recorded(
+    tmp_path, monkeypatch, mocker
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    store = ScheduleStore(directory / "schedule.db")
+    watcher = Watcher({"linux": ["a", "b"]}, {"linux"}, SchedulePolicy())
+    mocker.patch(
+        "fleetroll.smart_gather_runtime.cmd_tc_fetch",
+        return_value=TcFetchResult(
+            2,
+            1,
+            1,
+            0,
+            1,
+            (),
+            ("a",),
+            ("b",),
+            ("Taskcluster task task_missing/0: RuntimeError: task expired",),
+        ),
+    )
+    watcher.source_scan(store, "linux", "tc", ["a", "b"])
+    good = store.get_source("a", "tc_host", Priority.FOCUS)
+    bad = store.get_source("b", "tc_host", Priority.FOCUS)
+    assert good.last_success is not None
+    assert good.consecutive_failures == 0
+    assert bad.last_success is None
+    assert bad.consecutive_failures == 1
+    assert "linux tc partial" in watcher.events[0]
+    assert (
+        "task_missing/0: RuntimeError: task expired"
+        in (directory / "smart-gather-errors.log").read_text()
+    )
+    store.close()
+
+
+@pytest.mark.parametrize("recheck_succeeds", [True, False])
+def test_tc_recovery_rechecks_only_matching_successes_without_inventing_success(
+    tmp_path, monkeypatch, mocker, recheck_succeeds
+):
+    from fleetroll.db import get_connection, init_db, insert_tc_lookup_attempt
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".fleetroll"
+    directory.mkdir()
+    db_path = directory / "fleetroll.db"
+    init_db(db_path)
+    started = datetime.now(UTC).replace(microsecond=0)
+    conn = get_connection(db_path)
+    for host, status, stamp in (
+        ("matching", "success", started),
+        ("failed", "identity_unresolved", started),
+        ("stale", "success", started - timedelta(minutes=1)),
+    ):
+        insert_tc_lookup_attempt(
+            conn,
+            {
+                "host": host,
+                "ts": stamp.isoformat(),
+                "status": status,
+                "successful_observation_ts": stamp.isoformat() if status == "success" else None,
+            },
+        )
+    conn.execute(
+        "INSERT INTO tc_lookup_attempts (host, ts, data) VALUES (?, ?, ?)",
+        ("malformed", started.isoformat(), "null"),
+    )
+    conn.commit()
+    conn.close()
+    store = ScheduleStore(directory / "schedule.db")
+    hosts = ["matching", "failed", "stale", "malformed"]
+    for _ in range(5):
+        store.record_source_results(
+            "tc_host", started + timedelta(milliseconds=500), dict.fromkeys(hosts, False)
+        )
+    watcher = Watcher({"linux": hosts}, {"linux"}, SchedulePolicy())
+    watcher.tc_rechecks = tc_recovery_candidates(store, db_path, watcher.inventories)
+    assert watcher.tc_rechecks == {"matching"}
+    assert store.get_source("matching", "tc_host", Priority.FOCUS).last_success is None
+    assert watcher.due_tc_hosts(
+        store, "linux", hosts, Priority.FOCUS, started + timedelta(minutes=1)
+    ) == ["matching"]
+    result = (
+        TcFetchResult(1, 1, 0, 0, 0, (), ("matching",), ())
+        if recheck_succeeds
+        else TcFetchResult(1, 0, 1, 0, 0, (), (), ("matching",))
+    )
+    mocker.patch("fleetroll.smart_gather_runtime.cmd_tc_fetch", return_value=result)
+    watcher.source_scan(store, "linux", "tc", ["matching"])
+    assert not watcher.tc_rechecks
+    state = store.get_source("matching", "tc_host", Priority.FOCUS)
+    assert state.consecutive_failures == (0 if recheck_succeeds else 1)
+    assert (state.last_success is not None) is recheck_succeeds
+    assert state.last_attempt is not None
+    assert schedule_host(
+        state, state.last_attempt, watcher.policy
+    ).due_at == state.last_attempt + timedelta(minutes=10)
+    assert store.get_source("failed", "tc_host", Priority.FOCUS).consecutive_failures == 5
     store.close()
 
 

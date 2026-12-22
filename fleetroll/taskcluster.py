@@ -52,6 +52,7 @@ class WorkerFetchResult:
 
     workers: list[dict[str, Any]]
     status_errors: int
+    status_error_details: tuple[str, ...] = ()
 
 
 def load_tc_credentials() -> TaskClusterCredentials:
@@ -206,6 +207,7 @@ def fetch_workers(
     runs_by_key = {key: cached_task_runs[key] for key in task_keys if key in cached_task_runs}
     uncached_keys = task_keys - runs_by_key.keys()
     status_errors = 0
+    status_error_details: list[str] = []
     if uncached_keys:
         with ThreadPoolExecutor(
             max_workers=min(TASK_STATUS_WORKERS, len(uncached_keys))
@@ -219,6 +221,9 @@ def fetch_workers(
                     runs_by_key[key] = future.result()
                 except Exception as e:
                     status_errors += 1
+                    status_error_details.append(
+                        f"Taskcluster task {key[0]}/{key[1]}: {type(e).__name__}: {e}"
+                    )
                     log = logger.warning if verbose else logger.debug
                     log("Failed to fetch Taskcluster status for %s/%s: %s", *key, e)
 
@@ -235,7 +240,11 @@ def fetch_workers(
                 latest_task["run"] = run
                 worker["latestTask"] = latest_task
 
-    return WorkerFetchResult(workers=workers, status_errors=status_errors)
+    return WorkerFetchResult(
+        workers=workers,
+        status_errors=status_errors,
+        status_error_details=tuple(sorted(status_error_details)),
+    )
 
 
 def fetch_worker_type_names(

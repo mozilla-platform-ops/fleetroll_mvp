@@ -193,6 +193,9 @@ class TestFetchWorkers:
         assert result.workers[0]["lastDateActive"] == "2026-01-27T00:00:00Z"
         assert "run" not in result.workers[0]["latestTask"]
         assert result.status_errors == 1
+        assert result.status_error_details == (
+            "Taskcluster task task_missing/0: RuntimeError: task expired",
+        )
 
     def test_fetch_workers_api_error(self):
         """Raise an actionable error when the worker listing fails."""

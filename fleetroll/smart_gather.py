@@ -416,11 +416,19 @@ class ScheduleStore:
                     ),
                 )
 
-    def record_source_results(self, source: str, at: datetime, outcomes: dict[str, bool]) -> None:
+    def record_source_results(
+        self,
+        source: str,
+        at: datetime,
+        outcomes: dict[str, bool],
+        *,
+        reset_failures: set[str] | None = None,
+    ) -> None:
         """Atomically record completed per-host source attempts."""
         if self.conn is None:
             raise RuntimeError("cannot record in an empty read-only schedule store")
         timestamp = at.isoformat()
+        reset = reset_failures or set()
         with self.conn:
             self.conn.executemany(
                 """INSERT INTO source_schedule
@@ -430,6 +438,7 @@ class ScheduleStore:
                      last_attempt = excluded.last_attempt,
                      last_success = COALESCE(excluded.last_success, source_schedule.last_success),
                      failures = CASE WHEN excluded.failures = 0 THEN 0
+                                     WHEN ? THEN 1
                                      ELSE source_schedule.failures + 1 END,
                      outcome = excluded.outcome""",
                 [
@@ -440,6 +449,7 @@ class ScheduleStore:
                         timestamp if ok else None,
                         0 if ok else 1,
                         "ok" if ok else "failed",
+                        host in reset,
                     )
                     for host, ok in outcomes.items()
                 ],

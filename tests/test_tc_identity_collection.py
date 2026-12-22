@@ -103,6 +103,30 @@ def test_tc_fetch_can_return_partial_counts_without_raising(tc_env, db_conn):
     assert result.failed_hosts == ("host.example.com",)
 
 
+def test_tc_fetch_returns_individual_outcomes_and_task_error_details(tc_env, db_conn):
+    bad_identity = {**IDENTITY, "workerId": "bad-worker"}
+    seed(db_conn, "good")
+    seed(db_conn, "bad", identity=bad_identity)
+    tc_env.return_value = WorkerFetchResult(
+        workers=[
+            worker(),
+            worker(bad_identity, latestTask={"taskId": "bad-task", "runId": 0}),
+        ],
+        status_errors=1,
+        status_error_details=("Taskcluster task bad-task/0: RuntimeError: task expired",),
+    )
+    result = gather_tc.cmd_tc_fetch(
+        TcFetchArgs(host="good", hosts=["good", "bad"], verbose=0, quiet=True),
+        fetch_github=False,
+        raise_on_failure=False,
+    )
+    assert result.successful_hosts == ("good",)
+    assert result.failed_hosts == ("bad",)
+    assert result.task_status_details == (
+        "Taskcluster task bad-task/0: RuntimeError: task expired",
+    )
+
+
 def invoke(hosts, *, tmp_path, quiet=False):
     host_file = tmp_path / "hosts.list"
     host_file.write_text("\n".join(hosts) + "\n")

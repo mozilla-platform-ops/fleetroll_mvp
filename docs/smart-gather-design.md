@@ -40,6 +40,12 @@ latest known evidence for inventory hosts, including retained evidence where the
 latest collection is uncertain; missing evidence or cached content is unknown.
 The standalone GitHub gather continues to scan all cached overrides.
 
+On startup, the watcher checks for hosts whose last scheduler attempt was marked
+failed despite a matching successful Taskcluster lookup. It schedules those hosts
+for a fresh check without treating the old observation as a new success; unrelated
+failures keep their existing backoff. Task-status errors include the task and
+underlying exception in the separate diagnostics log.
+
 Persist attempts, successes and failure counts with atomic updates and restart
 recovery; calculate next due times from that state. Manual commands run
 independently, but their observations do not currently advance the watcher's

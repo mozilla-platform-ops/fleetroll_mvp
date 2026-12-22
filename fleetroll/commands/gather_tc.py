@@ -51,6 +51,7 @@ class TcFetchResult:
     warnings: tuple[str, ...]
     successful_hosts: tuple[str, ...] = ()
     failed_hosts: tuple[str, ...] = ()
+    task_status_details: tuple[str, ...] = ()
 
 
 def build_task_run_cache(
@@ -689,6 +690,7 @@ def cmd_tc_fetch(
         workers_by_pool: dict[tuple[str, str], list[dict[str, Any]]] = {}
         failed_pools: set[tuple[str, str]] = set()
         task_status_errors = 0
+        task_status_details: list[str] = []
 
         for provisioner, worker_type in worker_type_to_hosts:
             worker_type_key = (provisioner, worker_type)
@@ -715,6 +717,7 @@ def cmd_tc_fetch(
                 workers_list = fetch_result.workers
                 workers_by_pool[worker_type_key] = workers_list
                 task_status_errors += fetch_result.status_errors
+                task_status_details.extend(fetch_result.status_error_details)
 
                 if verbose >= 2 and not quiet:
                     click.echo(f"\n  Raw API response: {len(workers_list)} worker(s)")
@@ -899,6 +902,7 @@ def cmd_tc_fetch(
             warnings=tuple(resolution_warnings),
             successful_hosts=tuple(sorted(written_hosts)),
             failed_hosts=tuple(failed_hosts),
+            task_status_details=tuple(task_status_details),
         )
     finally:
         db_conn.close()

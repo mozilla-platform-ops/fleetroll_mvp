@@ -7,6 +7,7 @@ import curses
 import fcntl
 import io
 import logging
+import sqlite3
 import sys
 import threading
 import time
@@ -18,6 +19,7 @@ from pathlib import Path
 from .cli_types import HostAuditArgs, TcFetchArgs
 from .commands.gather_host import cmd_host_audit_batch
 from .commands.gather_tc import cmd_tc_fetch
+from .db import get_db_path, get_latest_tc_lookup_attempts
 from .github import do_github_fetch
 from .smart_gather import (
     GithubSummary,
@@ -83,6 +85,47 @@ def capture_collector_output(output: io.StringIO, log_output: io.StringIO | None
             handler.setStream(stream)
 
 
+def tc_recovery_candidates(
+    store: ScheduleStore, db_path: Path, inventories: dict[str, list[str]]
+) -> set[str]:
+    """Find backed-off hosts whose matching last TC attempt actually succeeded.
+
+    This only schedules a new check; it does not turn historical evidence into
+    a new success. A close timestamp match avoids disturbing unrelated retries.
+    """
+    if not db_path.exists():
+        return set()
+    hosts = sorted({host for group in inventories.values() for host in group})
+    result: set[str] = set()
+    with contextlib.closing(
+        sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    ) as conn:
+        conn.row_factory = sqlite3.Row
+        for start in range(0, len(hosts), 400):
+            batch = hosts[start : start + 400]
+            states = store.get_sources(batch, "tc_host", Priority.FOCUS)
+            attempts = get_latest_tc_lookup_attempts(conn, batch)
+            for host, attempt in attempts.items():
+                if not isinstance(attempt, dict):
+                    continue
+                state = states[host]
+                if (
+                    not state.consecutive_failures
+                    or state.last_attempt is None
+                    or attempt.get("status") != "success"
+                    or not attempt.get("successful_observation_ts")
+                ):
+                    continue
+                try:
+                    completed = datetime.fromisoformat(attempt["ts"])
+                    delta = (state.last_attempt - completed).total_seconds()
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if 0 <= delta < 2:
+                    result.add(host)
+    return result
+
+
 class Watcher:
     """Run bounded collection batches in a worker, with UI updates via a lock."""
 
@@ -113,6 +156,7 @@ class Watcher:
         self.dashboard: list[DashboardRow] = []
         self.schedule_details: list[ScheduleDetail] = []
         self.coverage: list[HostCoverage] = []
+        self.tc_rechecks: set[str] = set()
         self.directory = Path.home() / ".fleetroll"
 
     def toggle_pause(self) -> None:
@@ -322,6 +366,8 @@ class Watcher:
             (schedule_host(state, now, self.policy).due_at for state in states.values()),
             default=datetime.max.replace(tzinfo=UTC),
         )
+        if any(host in self.tc_rechecks for host in hosts):
+            due = min(due, now)
         gate = schedule_host(store.get_source(platform, "tc_batch", priority), now, self.policy)
         return max(due, gate.due_at) if gate.reason == "failure backoff" else due
 
@@ -338,7 +384,10 @@ class Watcher:
         if self.next_tc_attempt(store, platform, hosts, priority, now, states) > now:
             return []
         return [
-            host for host in hosts if schedule_host(states[host], now, self.policy).due_at <= now
+            host
+            for host in hosts
+            if host in self.tc_rechecks
+            or schedule_host(states[host], now, self.policy).due_at <= now
         ]
 
     def emit(self, line: str, *, display: str | None = None) -> None:
@@ -471,7 +520,7 @@ class Watcher:
                     )
                     attempted, succeeded, failed = tc.attempted, tc.collected, tc.failed
                     tc_result = tc
-                    warnings = tc.warnings
+                    warnings = (*tc.warnings, *tc.task_status_details)
                     if tc.api_errors or tc.task_status_errors:
                         error = (
                             f"{tc.api_errors} pool API errors; "
@@ -516,12 +565,10 @@ class Watcher:
                 and tc_result.attempted == len(hosts)
             )
             if complete and tc_result is not None:
-                # A task-status error lacks per-host attribution; avoid treating
-                # any affected batch member as fully fresh until attribution exists.
-                outcomes = {
-                    host: host in good and not tc_result.task_status_errors for host in hosts
-                }
-                store.record_source_results("tc_host", end, outcomes)
+                outcomes = {host: host in good for host in hosts}
+                rechecks = self.tc_rechecks.intersection(hosts)
+                store.record_source_results("tc_host", end, outcomes, reset_failures=rechecks)
+                self.tc_rechecks.difference_update(hosts)
             else:
                 error = error or "Taskcluster collector did not return per-host outcomes"
             store.record_source(population, "tc_batch", end, succeeded=bool(complete))
@@ -584,6 +631,15 @@ class Watcher:
         store = None
         try:
             store = ScheduleStore(self.directory / "smart-gather.db")
+            try:
+                self.tc_rechecks = tc_recovery_candidates(store, get_db_path(), self.inventories)
+            except (sqlite3.Error, OSError, ValueError) as exc:
+                self.emit(f"{datetime.now(UTC).isoformat()} TC recovery unavailable: {exc}")
+            if self.tc_rechecks:
+                self.emit(
+                    f"{datetime.now(UTC).isoformat()} TC recovery: "
+                    f"rechecking {len(self.tc_rechecks)} previously successful hosts"
+                )
             refresh_at = time.monotonic() + 300
             while not self.stop.is_set():
                 if self.inventory_paths and time.monotonic() >= refresh_at:
