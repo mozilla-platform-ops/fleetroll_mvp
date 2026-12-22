@@ -133,8 +133,9 @@ the installed Ubuntu version or evidence freshness. Run these views against
 hosts that retain a historical role. Future baseline coverage reporting will
 account separately for stale evidence and roles outside the saved views.
 
-`healthy` is the recorded revision/vault/activity signal, not a freshness or
-recovery gate. On Linux/macOS, an otherwise positive result needs matching full
+`healthy` is the recorded revision/vault/activity signal, not a comprehensive
+freshness or recovery gate. Stale or failed TC collection makes activity unknown.
+On Linux/macOS, an otherwise positive result needs matching full
 deployed/applied vault checksums; missing applied evidence is unknown. `pp_match`
 continues to compare revisions. `healthy=n` excludes unknown rows; `healthy!=y`
 includes negative and unknown, while `healthy=` selects unknown only. Windows

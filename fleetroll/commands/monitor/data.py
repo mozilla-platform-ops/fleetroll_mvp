@@ -1007,6 +1007,26 @@ def build_row_values(
         sha_cache=sha_cache,
         tc_record=tc_data,
     )
+    # A retained TC record must not turn a failed lookup or an old observation
+    # into a current activity verdict. Legacy records without lookup metadata
+    # remain usable while their TC observation is fresh.
+    tc_fresh = result["freshness"]["tc_observation"]["state"] == "fresh"
+    lookup = result["components"]["tc_lookup"]["provenance"]
+    status = lookup.get("lookup_status")
+    linked = status is None or (
+        status == "success"
+        and lookup.get("successful_observation_ts") == (tc_data or {}).get("ts")
+        and lookup.get("successful_observation_ts") is not None
+    )
+    activity_known = result["freshness"]["tc_activity"]["state"] != "unknown"
+    if values["pp_match"] == "Y" and (not tc_fresh or not linked or not activity_known):
+        source = record if record and record.get("ok") else last_ok
+        observed = (source or {}).get("observed") or {}
+        vault_mismatch = (
+            observed.get("os_type") != "Windows" and vault_checksum_match(observed) == "N"
+        )
+        if not vault_mismatch:
+            values["healthy"] = "-"
     values.update(verification_row_values(result))
     return values
 

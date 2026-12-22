@@ -154,10 +154,11 @@ overrides an unknown/failed current collection status.
 
 ## Compatibility and migration
 
-PP_MATCH and HEALTHY retain their existing comparisons, filters, missing-value
-behavior and Windows logic. They remain labeled compatibility signals; no saved
-filter changes meaning. `unhealthy-stale.yaml` intentionally keeps its old
-`healthy=n` query, excluding unknown. New `configuration-review.yaml` and
+PP_MATCH remains a revision comparison. HEALTHY shows missing, stale, or failed
+TC activity evidence as unknown, unless an independent mismatch establishes `N`.
+This changes which hosts match existing `healthy=n` filters. Windows retains its
+pool-hash comparison. `unhealthy-stale.yaml` keeps its `healthy=n` query and
+therefore excludes unknown. New `configuration-review.yaml` and
 `configuration-verified.yaml` filters provide opt-in configuration selections.
 Old observations without collection evidence stay unknown in the new verifier,
 even if a legacy row displays HEALTHY=Y. Refresh/gather through Fleetroll to

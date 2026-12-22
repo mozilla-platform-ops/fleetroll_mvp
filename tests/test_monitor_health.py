@@ -19,6 +19,7 @@ from fleetroll.db import (
     init_db,
     insert_github_ref,
     insert_host_observation,
+    insert_tc_lookup_attempt,
     insert_tc_worker,
 )
 
@@ -135,6 +136,37 @@ def test_equal_vaults_do_not_replace_expected_revision_evidence(health_evidence)
     assert build_row_values(record["host"], record, **kwargs)["healthy"] == "-"
 
 
+@pytest.mark.parametrize("kind", ["stale", "failed", "unlinked", "missing_activity"])
+def test_health_is_unknown_when_tc_evidence_cannot_support_activity(health_evidence, kind):
+    from fleetroll.commands.monitor.verification import evaluate_host
+
+    record, kwargs = health_evidence
+    now = datetime.now(UTC)
+    tc = kwargs["tc_data"]
+    lookup = None
+    if kind == "stale":
+        tc["ts"] = (now - timedelta(hours=2)).isoformat()
+        tc["last_date_active"] = tc["ts"]
+    elif kind == "missing_activity":
+        tc["last_date_active"] = None
+    else:
+        lookup = {
+            "status": "identity_unresolved" if kind == "failed" else "success",
+            "ts": now.isoformat(),
+            "successful_observation_ts": (now - timedelta(minutes=2)).isoformat(),
+        }
+    verification = evaluate_host(record, now=now, tc_record=tc, lookup_attempt=lookup)
+    values = build_row_values(record["host"], record, verification=verification, **kwargs)
+    assert values["pp_match"] == "Y"
+    assert values["healthy"] == "-"
+
+
+def test_fresh_tc_observation_with_old_activity_is_unhealthy(health_evidence):
+    record, kwargs = health_evidence
+    kwargs["tc_data"]["last_date_active"] = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    assert build_row_values(record["host"], record, **kwargs)["healthy"] == "N"
+
+
 def test_failed_gather_retains_historical_row_without_refreshing_its_time(health_evidence):
     last_ok, kwargs = health_evidence
     last_ok["ts"] = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
@@ -208,6 +240,7 @@ def test_cli_json_selection_and_web_rows_use_the_same_vault_gate(
             ("matched", VAULT_SHA),
             ("mismatch", OTHER_VAULT_SHA),
             ("unknown", None),
+            ("failed_lookup", VAULT_SHA),
         ]:
             host = f"health-{name}.example.test"
             hosts[name] = host
@@ -216,6 +249,11 @@ def test_cli_json_selection_and_web_rows_use_the_same_vault_gate(
             observation["observed"]["puppet_vault_sha_applied"] = applied
             insert_host_observation(conn, observation)
             insert_tc_worker(conn, {**kwargs["tc_data"], "host": host})
+            if name == "failed_lookup":
+                insert_tc_lookup_attempt(
+                    conn,
+                    {"host": host, "ts": record["ts"], "status": "identity_unresolved"},
+                )
         conn.commit()
     finally:
         conn.close()
@@ -224,8 +262,8 @@ def test_cli_json_selection_and_web_rows_use_the_same_vault_gate(
     expected_queries = {
         "healthy=y": {hosts["matched"]},
         "healthy=n": {hosts["mismatch"]},
-        "healthy!=y": {hosts["mismatch"], hosts["unknown"]},
-        "healthy=": {hosts["unknown"]},
+        "healthy!=y": {hosts["mismatch"], hosts["unknown"], hosts["failed_lookup"]},
+        "healthy=": {hosts["unknown"], hosts["failed_lookup"]},
     }
     if surface == "cli":
         runner = CliRunner()

@@ -147,7 +147,7 @@ DATA      Data freshness: audit_age/tc_age
 HEALTHY   Legacy revision/vault/activity signal (not overall health)
           Y = PP_MATCH and TC activity <1h and full vault checksums match
           N = legacy revision/activity failure, or vault checksum mismatch
-          - = required revision/vault evidence unavailable
+          - = required evidence unavailable, stale, or latest TC lookup failed
           Windows uses pool-hash match and TC activity; no vault check
           Check DATA/status too; this signal does not authorize recovery"""
 

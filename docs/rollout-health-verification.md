@@ -7,7 +7,7 @@ A successful override write establishes only the first.
 For configuration questions, prefer the monitor's CONFIG signal and
 [verification v1 component evidence](reference/configuration-verification.md).
 It separates recorded configuration proof, source freshness and linked TC
-activity. Existing PP_MATCH/HEALTHY fields below retain compatibility meanings.
+activity. PP_MATCH and HEALTHY are legacy signals with the qualifications below.
 Unknown includes producer v1 applied-null ambiguity and must not be counted as
 verified. Neither CONFIG nor ACTIVITY measures workload success or authorizes
 the next rollout wave.
@@ -59,10 +59,13 @@ CLI table, TUI, web rows, and shared filters use the same gate. `healthy=n` excl
 unknown; use `healthy!=y` to review both negative and unknown rows, or `healthy=`
 for unknown only. These filters select observations, not authorized actions.
 
-`HEALTHY` remains a compact recorded revision/vault/activity signal. It does not
-check override convergence, qualify historical rows as current, prove that the
-latest TC lookup succeeded, enforce freshness, or assess task outcomes. Missing
-TC activity can still produce the legacy `N`; that is not proof of worker failure.
+`HEALTHY` remains a compact recorded revision/vault/activity signal. A stale or
+missing TC observation, a failed latest lookup, an unlinked successful lookup,
+or missing activity yields `-` unless a revision or vault mismatch establishes
+`N`. Observations without lookup metadata retain legacy selection when fresh.
+This changes `healthy=n` results; `healthy!=y` also includes unknown rows.
+It does not check override convergence, qualify all historical rows as current,
+or assess task outcomes. `N` is not proof of worker failure.
 The [health evidence design](design/health-evidence-and-verification.md) separates
 those components and plans their migration; the new component model is not yet
 implemented.

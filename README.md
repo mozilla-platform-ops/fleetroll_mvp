@@ -200,7 +200,8 @@ and `VERIFY_WHY` to report configuration verification, linked TC activity, and
 source freshness. JSON publishes verification schema v1 with component reasons
 and provenance.
 Use `--filter 'config=not_verified|unknown'` for configuration review. Existing
-HEALTHY/PP_MATCH queries keep their compatibility meanings. See
+HEALTHY/PP_MATCH remain compatibility signals; HEALTHY qualifies TC freshness.
+See
 [configuration verification](docs/reference/configuration-verification.md),
 including why producer v1 null checksums can leave no-override hosts unknown.
 
@@ -252,8 +253,8 @@ For a continuous adaptive watcher, run:
 uv run fr gather smart --focus linux --infrequent mac,windows
 ```
 
-The terminal interface starts paused and shows a population dashboard above a
-scrolling event log. Press Space to resume or pause; a pause lets the current
+The terminal interface starts running and shows a population dashboard above a
+scrolling event log. Press Space to pause or resume; a pause lets the current
 scan finish. Press `q` to stop after the current scan, use the arrow keys or
 `j`/`k` to scroll events, `[`/`]` to scroll the dashboard on small terminals,
 and End to return to the latest event. The watcher attempts every
@@ -513,6 +514,11 @@ less than one hour old. On Linux/macOS it also requires equal, valid full deploy
 and Puppet-applied vault checksums. A vault mismatch changes an otherwise positive
 result to `N`; missing vault evidence changes it to `-`. `PP_MATCH` remains the
 revision comparison; Windows keeps its separate pool-hash/activity check.
+When the latest TC lookup fails, its successful observation is not linked, or
+the TC observation is at least one hour old, activity is unknown and `HEALTHY`
+shows `-` unless an independent revision or vault mismatch already establishes
+`N`. Older records without lookup metadata still use a fresh TC observation.
+This changes `healthy=n` selection for these cases; `healthy!=y` includes them.
 
 Older observations without the applied vault checksum can no longer produce
 `HEALTHY=Y` on Linux/macOS. Refresh host observations after Puppet has run with a
