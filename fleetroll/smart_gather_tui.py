@@ -133,7 +133,7 @@ def draw_schedule_screen(
         if state
         else " SCHEDULE DETAILS  |  all populations"
     )
-    footer = " Esc/s back  ↑/↓ scroll  ←/→ columns  Space pause/resume  q quit"
+    footer = " Esc/s back  ↑/↓ scroll  ←/→ columns  r refresh focus  Space pause/resume  q quit"
     for row, text in enumerate(
         [
             heading,
@@ -168,7 +168,7 @@ def draw_events_screen(
     end = max(0, len(events) - max(0, scroll))
     selected = events[max(0, end - capacity) : end]
     heading = " EVENTS  |  " + ("SCROLLED" if scroll else "FOLLOWING")
-    footer = " Esc/e back  ↑/↓ scroll  ←/→ columns  End follow  Space pause/resume  q quit"
+    footer = " Esc/e back  ↑/↓ scroll  ←/→ columns  End follow  r refresh focus  Space pause/resume  q quit"
     lines = [heading, *selected, *("" for _ in range(capacity - len(selected)))]
     if height > 1:
         lines.append(footer)
@@ -240,8 +240,8 @@ def dashboard_cell_label(cell: DashboardCell, width: int, *, host: bool = False)
 
 
 def dashboard_host_value(cell: DashboardCell, width: int) -> str:
-    if cell.label == "scanning":
-        return "scanning"[:width]
+    if cell.label in ("scanning", "batch err"):
+        return cell.label[:width]
     if cell.observed is not None and cell.total is not None:
         return f"{cell.observed}/{cell.total}"[:width]
     return dashboard_cell_label(cell, width, host=True)
@@ -249,9 +249,11 @@ def dashboard_host_value(cell: DashboardCell, width: int) -> str:
 
 def dashboard_cell_kind(cell: DashboardCell) -> str:
     label = cell.label.lower()
+    if label == "scanning":
+        return "active"
     return cell.severity or (
         "active"
-        if "partial" in label or label == "scanning"
+        if "partial" in label
         else "failed"
         if "fail" in label
         else "ok"
@@ -264,9 +266,33 @@ def dashboard_lines(rows: Sequence[DashboardRow], width: int, now: datetime) -> 
     """Render platform rows and a separate GitHub status line."""
     widths, tc_index, wide = dashboard_columns(width)
     headings = (
-        ["", "OBSERVED", "FAILING", "FREQ", "LAST", "NEXT", "STATUS", "FREQ", "LAST", "NEXT"]
+        [
+            "",
+            "OBSERVED",
+            "FAILING",
+            "FREQ",
+            "LAST",
+            "NEXT",
+            "OBSERVED",
+            "FAILING",
+            "FREQ",
+            "LAST",
+            "NEXT",
+        ]
         if wide
-        else ["", "OBSERVED", "FAILING", "H-FREQ", "H-NEXT", "TC", "TC-FREQ", "TC-NXT"]
+        else [
+            "",
+            "OBSERVED",
+            "FAILING",
+            "H-FREQ",
+            "H-NEXT",
+            "TC-OBS",
+            "TC-FAIL",
+            "TC-FREQ",
+            "TC-NXT",
+        ]
+        if width >= 72
+        else ["", "OBS", "FAIL", "H-FRQ", "H-NXT", "TC-OBS", "FAIL", "T-FRQ", "T-NXT"]
     )
 
     def line(fields: Sequence[str]) -> str:
@@ -298,7 +324,8 @@ def dashboard_lines(rows: Sequence[DashboardRow], width: int, now: datetime) -> 
                 host.frequency,
                 _age(host.last, now),
                 _age(host.next, now, future=True),
-                tc.label,
+                dashboard_host_value(tc, widths[tc_index]),
+                str(tc.failing) if tc.failing is not None else "-",
                 tc.frequency,
                 _age(tc.last, now),
                 _age(tc.next, now, future=True),
@@ -310,7 +337,8 @@ def dashboard_lines(rows: Sequence[DashboardRow], width: int, now: datetime) -> 
                 failing,
                 host.frequency,
                 _age(host.next, now, future=True),
-                tc.label,
+                dashboard_host_value(tc, widths[tc_index]),
+                str(tc.failing) if tc.failing is not None else "-",
                 tc.frequency,
                 _age(tc.next, now, future=True),
             ]
@@ -381,8 +409,10 @@ def dashboard_row_indices(rows: Sequence[DashboardRow], width: int) -> list[int]
 def dashboard_columns(width: int) -> tuple[list[int], int, bool]:
     """Return field widths and the TC field index for the current layout."""
     if width >= 96:
-        return [11, 9, 7, 7, 5, 5, 10, 7, 5, 5], 6, True
-    return [7, 9, 7, 6, 6, 9, 7, 6], 5, False
+        return [11, 9, 7, 7, 5, 5, 9, 7, 7, 5, 5], 6, True
+    if width >= 72:
+        return [7, 9, 7, 6, 6, 9, 7, 7, 6], 5, False
+    return [7, 7, 4, 5, 5, 7, 4, 5, 5], 5, False
 
 
 @dataclass
@@ -510,7 +540,7 @@ def framed_lines(
     help_line = (
         (
             ("Space resume" if paused else "Space pause")
-            + "  q quit  s schedule  e events  ↑/↓ groups  [/] groups"
+            + "  q quit  r refresh focus  s schedule  e events  ↑/↓ groups  [/] groups"
         )
         if paused is not None
         else "q quit"
@@ -554,7 +584,7 @@ def screen_lines(
         "q quit  ↑/↓ scroll  End latest"
         if paused is None
         else ("Space resume" if paused else "Space pause")
-        + "  q quit  s schedule  e events  ↑/↓ groups  [/] groups"
+        + "  q quit  r refresh focus  s schedule  e events  ↑/↓ groups  [/] groups"
     )
     result.append(help_line[:width])
     return result
@@ -628,6 +658,7 @@ def draw_screen(
         host_col = x_offset + widths[0] + 1
         failing_col = host_col + widths[1] + 1
         tc_col = x_offset + sum(widths[:tc_index]) + tc_index
+        tc_failing_col = tc_col + widths[tc_index] + 1
         row_indices = dashboard_row_indices(dashboard_rows, content_width)
         for index, item in zip(row_indices, dashboard_rows, strict=True):
             row = dashboard_start + index - view.dashboard_scroll
@@ -653,13 +684,21 @@ def draw_screen(
                 if host.failing:
                     cells.append((failing_col, str(host.failing), dashboard_cell_kind(host)))
                 if item.tc is not None:
-                    cells.append(
-                        (
-                            tc_col,
-                            dashboard_cell_label(item.tc, widths[tc_index]),
-                            dashboard_cell_kind(item.tc),
+                    tc = item.tc
+                    if (
+                        tc.observed is None
+                        or tc.total is None
+                        or tc.label in ("scanning", "batch err")
+                    ):
+                        cells.append(
+                            (
+                                tc_col,
+                                dashboard_host_value(tc, widths[tc_index]),
+                                dashboard_cell_kind(tc),
+                            )
                         )
-                    )
+                    if tc.failing:
+                        cells.append((tc_failing_col, str(tc.failing), dashboard_cell_kind(tc)))
             for col, label, kind in cells:
                 attr = cell_attrs.get(kind)
                 if attr is not None:

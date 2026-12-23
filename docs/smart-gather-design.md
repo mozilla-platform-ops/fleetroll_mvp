@@ -77,8 +77,12 @@ the idle scheduler waits about a second between checks. The dashboard shows one
 row per platform with host and Taskcluster state and next due times, and a
 separate shared GitHub status line. Wide terminals group columns under Host and
 Taskcluster and show the most recent attempt age; compact layouts use prefixed
-column names to distinguish the sources. Host observed and failing counts are
-separate and may overlap. The GitHub line reports fetched/requested refs,
+column names to distinguish the sources. Host and Taskcluster observed counts
+mean at least one successful watcher observation; failing counts reflect the
+latest per-host attempts. These counts are separate and may overlap. A
+collector-wide Taskcluster failure is shown as a batch error, while older
+aggregate-only scheduler state does not invent per-host counts. The GitHub line
+reports fetched/requested refs,
 unknown host overrides, missing cached overrides, and Windows pool failures;
 it also labels the normal interval and last/next attempts. Component results
 persist with the scheduler, while older state without them remains unknown until

@@ -695,7 +695,36 @@ def test_dashboard_uses_persisted_host_and_source_results(tmp_path, monkeypatch)
     assert linux.host.severity == "partial"
     assert linux.tc is not None
     assert linux.tc.label == "failed"
+    assert linux.tc.observed is None
+    assert linux.tc.failing is None
     assert github.host.label == "unknown"
+    store.close()
+
+
+def test_dashboard_tc_counts_overlap_and_batch_error_stays_visible(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = ScheduleStore(tmp_path / "schedule.db")
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    store.record_source_results("tc_host", now - timedelta(minutes=2), {"a": True, "b": True})
+    store.record_source_results("tc_host", now - timedelta(minutes=1), {"b": False, "c": False})
+    store.record_source(
+        "linux", "tc", now - timedelta(minutes=1), succeeded=False, outcome="partial"
+    )
+    watcher = Watcher({"linux": ["a", "b", "c"]}, {"linux"}, SchedulePolicy())
+    watcher.update_dashboard(store, now)
+    tc = watcher.dashboard[0].tc
+    assert tc is not None
+    assert (tc.observed, tc.total, tc.failing) == (2, 3, 2)
+    assert tc.label == "partial"
+    assert watcher.schedule_details[1].state == "2/3 observed · 2 failing"
+    store.record_source("linux", "tc_batch", now, succeeded=False)
+    watcher.update_dashboard(store, now)
+    tc = watcher.dashboard[0].tc
+    assert tc is not None
+    assert tc.label == "batch err"
+    assert tc.severity == "failed"
+    assert (tc.observed, tc.total, tc.failing) == (2, 3, 2)
+    assert watcher.schedule_details[1].state == "batch error · 2 failing"
     store.close()
 
 

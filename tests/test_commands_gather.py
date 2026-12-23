@@ -135,3 +135,69 @@ class TestGatherArgPassthrough:
             assert result.exit_code != 0
             mock_tc.assert_not_called()
             mock_gh.assert_not_called()
+
+
+@pytest.mark.parametrize("shorthand", ["ms151", "MS-151", "ms0151"])
+@pytest.mark.parametrize("action", [["gather"], ["gather", "all"]])
+def test_moonshot_shorthand_resolves_for_both_collectors(runner, shorthand, action):
+    expected = "t-linux64-ms-151.test.releng.mdc1.mozilla.com"
+    with (
+        patch("fleetroll.cli.cmd_host_audit") as host,
+        patch("fleetroll.cli.cmd_tc_fetch") as tc,
+        patch("fleetroll.cli.cmd_gh_fetch"),
+    ):
+        result = runner.invoke(cli, [*action, shorthand])
+    assert result.exit_code == 0, result.output
+    assert expected in result.stderr
+    assert host.call_args.args[0].host == expected
+    assert tc.call_args.args[0].host == expected
+
+
+def test_shorthand_ambiguity_stops_all_collection(runner):
+    hosts = ["t-linux64-ms-151.example.com", "t-w1064-ms-151.example.com"]
+    with (
+        patch("fleetroll.host_shorthand.parse_host_list", return_value=hosts),
+        patch("fleetroll.cli.cmd_host_audit") as host,
+        patch("fleetroll.cli.cmd_tc_fetch") as tc,
+        patch("fleetroll.cli.cmd_gh_fetch") as gh,
+    ):
+        result = runner.invoke(cli, ["gather", "ms151"])
+    assert result.exit_code != 0
+    assert "Ambiguous" in result.output
+    assert all(name in result.output for name in hosts)
+    host.assert_not_called()
+    tc.assert_not_called()
+    gh.assert_not_called()
+
+
+def test_shorthand_missing_stops_collection(runner):
+    with (
+        patch("fleetroll.host_shorthand.parse_host_list", return_value=["other.example.com"]),
+        patch("fleetroll.cli.cmd_host_audit") as host,
+    ):
+        result = runner.invoke(cli, ["gather", "ms99999"])
+    assert result.exit_code != 0
+    assert "No inventory host matches" in result.output
+    host.assert_not_called()
+
+
+def test_existing_file_named_like_shorthand_takes_precedence(runner, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "ms151").write_text("example.com\n")
+    with patch("fleetroll.cli.cmd_host_audit") as host:
+        result = runner.invoke(cli, ["gather", "ms151", "--skip-tc", "--skip-gh"])
+    assert result.exit_code == 0, result.output
+    assert host.call_args.args[0].host == "ms151"
+
+
+def test_exact_inventory_hostname_takes_precedence(runner):
+    with (
+        patch(
+            "fleetroll.host_shorthand.parse_host_list",
+            return_value=["ms151", "t-linux-ms-151.example.com"],
+        ),
+        patch("fleetroll.cli.cmd_host_audit") as host,
+    ):
+        result = runner.invoke(cli, ["gather", "ms151", "--skip-tc", "--skip-gh"])
+    assert result.exit_code == 0, result.output
+    assert host.call_args.args[0].host == "ms151"

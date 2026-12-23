@@ -193,7 +193,52 @@ class Watcher:
         self.schedule_details: list[ScheduleDetail] = []
         self.coverage: list[HostCoverage] = []
         self.tc_rechecks: set[str] = set()
+        self.refresh_pending: dict[str, list[str]] = {}
+        self.refresh_total = 0
+        self.refresh_done = 0
         self.directory = Path.home() / ".fleetroll"
+
+    def request_focus_refresh(self) -> None:
+        """Queue one host attempt per focused inventory entry for this session."""
+        with self.lock:
+            if self.refresh_pending:
+                message = "focus refresh already queued or running"
+            else:
+                self.refresh_pending = {
+                    platform: list(dict.fromkeys(hosts))
+                    for platform, hosts in self.inventories.items()
+                    if platform in self.focused and hosts
+                }
+                self.refresh_total = sum(map(len, self.refresh_pending.values()))
+                self.refresh_done = 0
+                if self.refresh_pending:
+                    names = ", ".join(self.refresh_pending)
+                    message = f"focus refresh queued: {names} · {self.refresh_total} hosts"
+                    if self.paused:
+                        message += " · starts on resume"
+                else:
+                    message = "focus refresh: no focused hosts"
+        self.emit(f"{datetime.now(UTC).isoformat()} {message}")
+
+    def run_focus_batch(self, store: ScheduleStore, platform: str) -> bool:
+        """Attempt one queued batch, bypassing its normal due time and retry gate."""
+        with self.lock:
+            batch = self.refresh_pending.get(platform, [])[:20]
+        if not batch or not self.run_scan(self.host_scan, store, platform, batch):
+            return False
+        with self.lock:
+            pending = self.refresh_pending[platform]
+            del pending[: len(batch)]
+            if not pending:
+                del self.refresh_pending[platform]
+            self.refresh_done += len(batch)
+            done, total = self.refresh_done, self.refresh_total
+            complete = not self.refresh_pending
+        self.emit(
+            f"{datetime.now(UTC).isoformat()} focus refresh "
+            f"{'complete' if complete else 'progress'}: {done}/{total} hosts attempted"
+        )
+        return True
 
     def toggle_pause(self) -> None:
         with self.lock:
@@ -298,6 +343,7 @@ class Watcher:
             tc_attempted = sum(state.last_attempt is not None for state in tc_states.values())
             tc_failures = sum(state.consecutive_failures > 0 for state in tc_states.values())
             tc_successes = sum(state.last_success is not None for state in tc_states.values())
+            tc_batch = store.get_source(platform, "tc_batch", priority)
             tc_label = (
                 (tc.outcome or ("failed" if tc.consecutive_failures else "ok"))
                 if not tc_attempted and tc.last_attempt is not None
@@ -310,9 +356,15 @@ class Watcher:
                 else "ok"
             )
             tc_next = self.next_tc_attempt(store, platform, hosts, priority, now, tc_states)
-            tc_state = tc_label
-            if tc_failures:
-                tc_state += f" ({tc_failures} retrying)"
+            tc_state = (
+                "batch error"
+                if tc_batch.consecutive_failures
+                else f"{tc_successes}/{len(hosts)} observed"
+                if tc_attempted
+                else tc_label
+            )
+            if tc_attempted and tc_failures:
+                tc_state += f" · {tc_failures} failing"
             details.append(
                 ScheduleDetail(
                     platform,
@@ -341,10 +393,14 @@ class Watcher:
                         failing=failures,
                     ),
                     DashboardCell(
-                        tc_label,
+                        "batch err" if tc_batch.consecutive_failures else tc_label,
                         tc.last_attempt,
                         tc_next,
+                        severity="failed" if tc_batch.consecutive_failures else tc_label,
                         frequency=interval_label(normal),
+                        observed=tc_successes if tc_attempted or tc.last_attempt is None else None,
+                        total=len(hosts) if tc_attempted or tc.last_attempt is None else None,
+                        failing=tc_failures if tc_attempted or tc.last_attempt is None else None,
                     ),
                 )
             )
@@ -699,7 +755,16 @@ class Watcher:
                     refresh_at = time.monotonic() + 300
                 now = datetime.now(UTC)
                 self.update_dashboard(store, now)
-                for platform, hosts in self.inventories.items():
+                with self.lock:
+                    platforms = list(dict.fromkeys([*self.inventories, *self.refresh_pending]))
+                for platform in platforms:
+                    hosts = self.inventories.get(platform, [])
+                    with self.lock:
+                        refreshing = platform in self.refresh_pending
+                    if refreshing:
+                        self.run_focus_batch(store, platform)
+                    if not hosts:
+                        continue
                     priority = Priority.FOCUS if platform in self.focused else Priority.INFREQUENT
                     due = [
                         host
@@ -710,7 +775,7 @@ class Watcher:
                         store.get_source(platform, "host_batch", priority), now, self.policy
                     )
                     batch_ready = gate.reason != "failure backoff" or gate.due_at <= now
-                    if due and batch_ready and not self.stop.is_set():
+                    if due and batch_ready and not refreshing and not self.stop.is_set():
                         self.run_scan(self.host_scan, store, platform, due[:20])
                     tc_due = self.due_tc_hosts(store, platform, hosts, priority, now)
                     if tc_due and not self.stop.is_set():
@@ -833,7 +898,7 @@ def initialize_colors() -> tuple[int, int, int, int, dict[str, int]]:
     return bar_attr, paused_attr, logo_attr, accent_attr, cell_attrs
 
 
-def run_watcher(
+def run_watcher(  # noqa: C901, PLR0915
     inventories: dict[str, list[str]],
     focused: set[str],
     policy: SchedulePolicy,
@@ -882,6 +947,11 @@ def run_watcher(
                         failure = watcher.failure
                         details = list(watcher.schedule_details)
                         coverage = list(watcher.coverage)
+                        refresh_progress = (
+                            f"focus refresh {watcher.refresh_done}/{watcher.refresh_total}"
+                            if watcher.refresh_pending
+                            else None
+                        )
                     view.sync_events(event_sequence, len(events))
                     if target:
                         updated = []
@@ -906,6 +976,8 @@ def run_watcher(
                         failure=failure,
                         frame=int(time.monotonic() * 4),
                     )
+                    if refresh_progress:
+                        header += f" · {refresh_progress}"
                     dashboard_visible = dashboard_visible_rows(header, height, width, lines, paused)
                     event_visible = max(0, height - 2)
                     view.dashboard_scroll = min(
@@ -976,6 +1048,9 @@ def run_watcher(
                     key = screen.getch()
                     if key == ord(" "):
                         watcher.toggle_pause()
+                        continue
+                    if key in (ord("r"), ord("R")):
+                        watcher.request_focus_refresh()
                         continue
                     if not schedule_open:
                         handled, events_open, horizontal = events_view_key(

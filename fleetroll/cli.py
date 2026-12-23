@@ -56,6 +56,7 @@ from .commands.gather_smart import smart_gather
 from .constants import MIN_FRESH_PERCENT
 from .exceptions import CommandFailureError, FleetRollError, UserError
 from .guide import guide
+from .host_shorthand import resolve_gather_shorthand
 from .selection import prepare_selection
 from .ssh import audit_script_body, remote_windows_audit_script, windows_audit_script_body
 from .utils import parse_worker_type, resolve_host_args
@@ -1194,6 +1195,8 @@ def gather(
 
     Use --skip-host / --skip-tc / --skip-gh to omit individual steps.
     """
+    if host is not None:
+        host = resolve_gather_shorthand(host)
     selection = prepare_selection(
         (host,) if host else (), expression=filter_query, path=filter_file, json_output=json_output
     )

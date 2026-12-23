@@ -55,6 +55,13 @@ def test_starts_running_with_dashboard_and_colored_status(tmp_path):
         assert session.wait_for("Space pause", timeout=10)
         assert session.wait_for("Recent events", timeout=10)
         assert session.wait_until(lambda: (tmp_path / "host-scan-called").exists(), timeout=10)
+        assert session.wait_until(
+            lambda: any(
+                "linux" in line and line.count("1/1") >= 2
+                for line in session.capture().splitlines()
+            ),
+            timeout=10,
+        )
         display = session.capture()
         assert "GitHub" in display
         assert "TASKCLUSTER" in display
@@ -115,6 +122,20 @@ def test_bordered_panes_and_logo_on_large_terminal(tmp_path):
         assert "▄▀▀ █▄░▄█" in frame
         assert "Space pause" in frame
         assert not (tmp_path / ".fleetroll" / "fleetroll.db").exists()
+        session.send_keys("q")
+
+
+def test_refresh_focus_key_queues_while_paused_and_runs_after_resume(tmp_path):
+    command = mocked_command(tmp_path)
+    with TmuxSession(command, cols=110, rows=20, env={"HOME": str(tmp_path)}) as session:
+        assert session.wait_until(lambda: (tmp_path / "host-scan-called").exists(), timeout=10)
+        session.send_keys("Space")
+        assert session.wait_for("PAUSED", timeout=10)
+        session.send_keys("r")
+        assert session.wait_for("focus refresh queued", timeout=10)
+        assert "starts on resume" in session.capture()
+        session.send_keys("Space")
+        assert session.wait_for("focus refresh complete: 1/1 hosts attempted", timeout=10)
         session.send_keys("q")
 
 

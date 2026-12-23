@@ -83,6 +83,16 @@ def test_explicit_file_restricts_database_matches(selection_env, tmp_path):
     assert all(not call.called for call in calls.values())
 
 
+def test_shorthand_resolves_before_filtering(selection_env):
+    _, conn, calls = selection_env
+    hostname = "t-linux64-ms-151.test.releng.mdc1.mozilla.com"
+    seed(conn, hostname, present=True)
+    result = CliRunner().invoke(cli, ["gather", "ms151", "--filter", "override=present"])
+    assert result.exit_code == 0, result.output
+    assert calls["host_audit"].call_args.args[0].hosts == [hostname]
+    assert calls["tc_fetch"].call_args.args[0].hosts == [hostname]
+
+
 def test_saved_filter_and_selection_order(selection_env, tmp_path):
     _, _, calls = selection_env
     saved = tmp_path / "filter.yaml"

@@ -15,6 +15,7 @@ from fleetroll.smart_gather import (
     load_inventories,
     schedule_host,
 )
+from fleetroll.smart_gather_runtime import Watcher
 from fleetroll.smart_gather_tui import (
     LOGO,
     DashboardCell,
@@ -34,6 +35,40 @@ from fleetroll.smart_gather_tui import (
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 POLICY = SchedulePolicy()
+
+
+def test_focus_refresh_queues_bounded_batches_and_respects_pause():
+    linux = [f"linux-{n}" for n in range(23)]
+    watcher = Watcher({"linux": linux, "mac": ["mac-1"]}, {"linux"}, POLICY, start_paused=True)
+    batches = []
+    watcher.host_scan = lambda store, platform, hosts: batches.append((platform, hosts))
+
+    watcher.request_focus_refresh()
+    assert "starts on resume" in watcher.events[-1]
+    watcher.request_focus_refresh()
+    assert "already queued" in watcher.events[-1]
+    assert not watcher.run_focus_batch(None, "linux")
+    assert not batches
+
+    watcher.toggle_pause()
+    assert watcher.run_focus_batch(None, "linux")
+    assert watcher.refresh_done == 20
+    assert watcher.run_focus_batch(None, "linux")
+    assert [len(hosts) for _, hosts in batches] == [20, 3]
+    assert [host for _, hosts in batches for host in hosts] == linux
+    assert not watcher.refresh_pending
+    assert "23/23 hosts attempted" in watcher.events[-1]
+
+
+def test_focus_refresh_includes_all_focused_platforms_and_deduplicates():
+    watcher = Watcher(
+        {"linux": ["a", "a"], "mac": ["b"], "windows": ["c"]},
+        {"linux", "mac"},
+        POLICY,
+    )
+    watcher.request_focus_refresh()
+    assert watcher.refresh_pending == {"linux": ["a"], "mac": ["b"]}
+    assert watcher.refresh_total == 2
 
 
 def test_unseen_hosts_are_due_for_both_priorities():
@@ -492,7 +527,7 @@ def test_dashboard_uses_one_row_per_population_and_optional_last_age():
     assert "HOST" in wide[0]
     assert "TASKCLUSTER" in wide[0]
     host_start = wide[1].index("OBSERVED")
-    tc_start = wide[1].index("STATUS")
+    tc_start = wide[1].rindex("OBSERVED")
     assert wide[0][host_start] == "─"
     assert wide[0][tc_start - 1] == " "
     assert wide[0][tc_start] == "─"
@@ -658,7 +693,7 @@ def test_running_spinner_has_its_own_color_without_a_status_background(mocker):
 
 @pytest.mark.parametrize(
     ("screen_width", "row", "failing_col", "tc_col", "tc_width"),
-    [(61, 2, 18, 40, 9), (81, 2, 18, 40, 9), (111, 3, 22, 50, 10)],
+    [(61, 2, 16, 33, 7), (81, 2, 18, 40, 9), (111, 3, 22, 50, 9)],
 )
 def test_dashboard_colors_full_visible_label_without_crossing_columns(
     mocker, screen_width, row, failing_col, tc_col, tc_width
@@ -692,3 +727,70 @@ def test_dashboard_colors_full_visible_label_without_crossing_columns(
 def test_compact_host_cell_keeps_failure_count():
     cell = DashboardCell("155/175 seen 20 fail")
     assert dashboard_cell_label(cell, 15, host=True) == "155/175 20 fail"
+
+
+def test_tc_coverage_counts_and_failing_color_are_separate(mocker):
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (20, 111)
+    rows = [
+        DashboardRow(
+            "linux",
+            DashboardCell("host", observed=213, total=280, failing=76),
+            DashboardCell("partial", severity="partial", observed=201, total=280, failing=79),
+        )
+    ]
+    lines = dashboard_lines(rows, 106, NOW)
+    assert "OBSERVED" in lines[1]
+    assert "201/280" in lines[2]
+    assert "79" in lines[2]
+    draw_screen(
+        screen,
+        "RUNNING",
+        [],
+        ViewState(),
+        dashboard=lines,
+        dashboard_rows=rows,
+        cell_attrs={"partial": 3},
+    )
+    screen.addstr.assert_any_call(5, 62, "79", 3)
+
+
+def test_tc_batch_error_and_legacy_status_remain_visible(mocker):
+    host = DashboardCell("host", observed=213, total=280, failing=76)
+    for tc in (
+        DashboardCell("batch err", severity="failed", observed=201, total=280, failing=79),
+        DashboardCell("partial"),
+    ):
+        lines = dashboard_lines([DashboardRow("linux", host, tc)], 106, NOW)
+        assert tc.label in lines[2]
+    assert (
+        "79"
+        in dashboard_lines(
+            [
+                DashboardRow(
+                    "linux", host, DashboardCell("batch err", observed=201, total=280, failing=79)
+                )
+            ],
+            106,
+            NOW,
+        )[2]
+    )
+    screen = mocker.Mock()
+    screen.getmaxyx.return_value = (20, 111)
+    rows = [
+        DashboardRow(
+            "linux",
+            host,
+            DashboardCell("batch err", severity="failed", observed=201, total=280, failing=79),
+        )
+    ]
+    draw_screen(
+        screen,
+        "RUNNING",
+        [],
+        ViewState(),
+        dashboard=dashboard_lines(rows, 106, NOW),
+        dashboard_rows=rows,
+        cell_attrs={"failed": 2},
+    )
+    screen.addstr.assert_any_call(5, 52, "batch err", 2)

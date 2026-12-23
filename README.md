@@ -117,7 +117,11 @@ Commands are grouped by resource: `host`, `override`, `vault`, `note`, `gather`,
 The former flat command names remain supported as hidden compatibility aliases.
 Use `fr gather all HOST_OR_FILE` for combined host, Taskcluster, and GitHub
 collection; the legacy `fr gather HOST_OR_FILE` spelling also works. The gather
-action names `all`, `host`, `tc`, and `gh` are reserved: use `./host` for a file
+command resolves Moonshot slot shorthand such as `ms151` or `ms-151` against
+the Linux, macOS, and Windows inventories. It prints the resolved host, and
+stops if there are no matches or more than one distinct match. Other hostnames
+and host-list files retain their usual meaning. Gather action names `all`,
+`host`, `tc`, and `gh` are reserved: use `./host` for a file
 named `host`, or a FQDN for a hostname matching an action name. Action options
 follow the action, for example `fr gather all --quiet hosts.list`.
 
@@ -260,7 +264,10 @@ scan finish. Press `q` to stop after the current scan, use the arrow keys or
 and End to return to the latest event. The watcher attempts every
 host in each selected platform inventory, schedules Taskcluster and GitHub
 separately, and persists its schedule under `~/.fleetroll`. Failed hosts back
-off and remain eligible for retry. Add `--preview` to inspect the inventories
+off and remain eligible for retry. Press `r` to queue one host scan for every
+host in the `--focus` platforms, bypassing their current retry delays; a paused
+watcher starts the queued round on resume. Taskcluster remains on its own
+schedule. Add `--preview` to inspect the inventories
 and next decisions without collecting or creating scheduler state. Change the
 background interval with `--infrequent-every 3d`, or replace an inventory with
 `--inventory linux=/path/to/hosts.list`. When standard input or output is not a
