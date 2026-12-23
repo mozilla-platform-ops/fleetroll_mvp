@@ -152,31 +152,36 @@ def main() -> None:
         default_shell="zsh",
         panes=[
             PaneSpec(
-                name="gather-overrides",
-                commands=[
-                    "watchp -n 3m uv run fleetroll gather all "
-                    "configs/host-lists/linux/all.list --filter 'override=present' "
-                    "--quiet --workers 20 --skip-gh"
-                ],
+                name="gather-smart",
+                commands=["uv run fleetroll gather smart --focus linux --infrequent mac,windows"],
             ),
-            PaneSpec(
-                name="gather-linux",
-                commands=[
-                    "watchp -n 10m ./tools/gather-generic.sh configs/host-lists/linux/all.list"
-                ],
-            ),
-            PaneSpec(
-                name="gather-mac",
-                commands=[
-                    "watchp -n 15m ./tools/gather-generic.sh configs/host-lists/mac/all.list"
-                ],
-            ),
-            PaneSpec(
-                name="gather-windows",
-                commands=[
-                    "watchp -n 15m ./tools/gather-generic.sh configs/host-lists/windows/all.list"
-                ],
-            ),
+            # Previous gather windows, retained for easy restoration:
+            # PaneSpec(
+            #     name="gather-overrides",
+            #     commands=[
+            #         "watchp -n 3m uv run fleetroll gather all "
+            #         "configs/host-lists/linux/all.list --filter 'override=present' "
+            #         "--quiet --workers 20 --skip-gh"
+            #     ],
+            # ),
+            # PaneSpec(
+            #     name="gather-linux",
+            #     commands=[
+            #         "watchp -n 10m ./tools/gather-generic.sh configs/host-lists/linux/all.list"
+            #     ],
+            # ),
+            # PaneSpec(
+            #     name="gather-mac",
+            #     commands=[
+            #         "watchp -n 15m ./tools/gather-generic.sh configs/host-lists/mac/all.list"
+            #     ],
+            # ),
+            # PaneSpec(
+            #     name="gather-windows",
+            #     commands=[
+            #         "watchp -n 15m ./tools/gather-generic.sh configs/host-lists/windows/all.list"
+            #     ],
+            # ),
             PaneSpec(
                 name="web",
                 commands=["uv run fleetroll web"],

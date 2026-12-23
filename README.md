@@ -247,15 +247,17 @@ uv run fleetroll gather all configs/host-lists/linux/all.list \
 Without a host/file argument, a filter is required. Combined collection selects
 once for both host and TC steps; zero matches succeed without collection.
 Selection uses recorded evidence and can retain old state after failed gathers;
-it does not discover unobserved hosts or establish freshness. The tmux launcher
-collects override-selected Linux hosts every three minutes and the whole Linux
-baseline every ten minutes. See [gather selection](docs/monitor-filter-sort.md#gather-matching-hosts).
+it does not discover unobserved hosts or establish freshness. See
+[gather selection](docs/monitor-filter-sort.md#gather-matching-hosts).
 
 For a continuous adaptive watcher, run:
 
 ```bash
 uv run fr gather smart --focus linux --infrequent mac,windows
 ```
+
+The tmux launcher runs this watcher with Linux as the focus and Mac and Windows
+on the infrequent schedule.
 
 The terminal interface starts running and shows a population dashboard above a
 scrolling event log. Press Space to pause or resume; a pause lets the current
